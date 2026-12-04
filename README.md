@@ -605,6 +605,8 @@ hosts:
     secret_key: rustfsadmin
 ```
 
+For version bumps, CI promotion, and publishing, see the [release guide](.github/RELEASING.md).
+
 ### Test Coverage
 
 ```bash

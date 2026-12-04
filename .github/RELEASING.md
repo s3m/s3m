@@ -1,15 +1,8 @@
 # Releasing
 
-s3m releases with one command, `just release`, and follows one rule:
-
-> **The commit that is released is exactly the commit CI tested, and everything
-> published is built from it in one workflow run.**
-
-The whole release is one workflow file, [`release.yml`](workflows/release.yml), a
-few small [local actions](actions) and a short `release` recipe in the
-[`.justfile`](../.justfile). This flow ports the one used by `cron-when`, adapted
-for a Cargo workspace with two published crates (`s3m-core` and `s3m`) and
-PackageCloud deployment.
+Prepare a signed candidate on `sandbox`, promote the same commit to `develop`
+after CI passes, then publish it with `just release`. The release builds both
+crates, binary archives, packages, and images from that commit.
 
 - [Release contract](#release-contract)
 - [Daily release](#daily-release)
@@ -22,7 +15,7 @@ PackageCloud deployment.
 ## Release contract
 
 1. **Exact commit.** The release builds the commit `develop` points at, and the guard
-   refuses it unless the `CI OK` check succeeded on that exact SHA.
+   requires a successful `CI OK` job from the `develop` push for that exact SHA.
 2. **Tag last.** The `X.Y.Z` tag is created by publishing the GitHub release, after every
    build succeeded. There is never a tag to delete or move, and pushing a tag starts
    nothing.
@@ -38,31 +31,60 @@ PackageCloud deployment.
 
 ## Daily release
 
-Work, including dependency updates, lands on `sandbox`.
+Start with a clean `sandbox` checkout. Commit the changes and the release notes
+for the intended version first. The bump uses Git, Bash, jq, Cargo Edit
+(`cargo set-version`), Just, and the normal RustFS test prerequisites. Configure
+a Git signing key recognized by GitHub. For publication, authenticate `gh` and
+use the same GitHub repository for the fetch and push URLs of `origin`.
 
-1. As the last commit of the work, bump the version and update `CHANGELOG.md`:
+1. **Bump and push the candidate.** Choose one command. For example, to
+   go from 0.25.0 to the 0.26.0 changelog version, use `just bump-minor`.
+
+   | Command | Change | From 0.25.0 |
+   | --- | --- | --- |
+   | `just bump` | Patch | 0.25.1 |
+   | `just bump-minor` | Minor | 0.26.0 |
+   | `just bump-major` | Major | 1.0.0 |
+
+   The bump checks the first changelog heading and the latest stable tag,
+   then runs `just test` on the starting commit. In a temporary worktree it
+   updates the shared Cargo version and the CLI's `s3m-core` requirement,
+   runs `cargo update`, and tests the candidate with `just test` again.
+   A matching `## X.Y.Z Unreleased` heading receives an emoji and the UTC
+   date. A matching heading already prepared with an emoji and date is kept.
+   A successful bump signs the version commit, fast-forwards local `sandbox`,
+   and pushes that exact SHA to `origin/sandbox`.
+
+2. **Check sandbox CI.** Save the full SHA printed by the bump and check
+   **CI OK** in the **Test & Build** push run for that SHA on `sandbox`.
+
+3. **Fast-forward develop.** From the bumped checkout, confirm `candidate`
+   matches the SHA you checked, then promote it.
 
    ```sh
-   cargo set-version 0.22.0    # or --bump patch / minor / major
+   candidate=$(git rev-parse sandbox)
+   git push origin "$candidate:refs/heads/develop"
    ```
 
-   Use a subject such as `0.22.0 🧹` or `bump version to X.Y.Z`. Commits must be signed.
-2. When **Test & Build** is green on `sandbox`, fast-forward `develop` to that same commit
-   and push. `CI OK` is attached to the commit, so the run that passed on `sandbox`
-   already satisfies the guard.
-3. Run `just release`. It starts the Release workflow on `develop`, follows it, waits for
-   `develop`'s own Test & Build run, then moves `main` to the released commit.
+4. **Check develop CI and publish.** Wait for **CI OK** on the `develop`
+   push for the same SHA, then run:
 
-Keep `develop` fast-forward only. If you squash or rebase `sandbox` after its CI passed,
-the commit changes and CI has to run again.
+   ```sh
+   just release
+   ```
+
+   The recipe verifies the develop gate and dispatches the workflow with the
+   expected SHA. The workflow checks that SHA again before building. After
+   the returned release run succeeds, the recipe rechecks the gate and
+   fast-forwards `main` to the released commit.
 
 ```mermaid
 flowchart TD
-    S["sandbox: work, then signed version bump last"] --> C["Test & Build green: CI OK on the commit"]
-    C --> D["Fast-forward develop to that SHA"]
-    D --> CI["develop Test & Build"]
-    D --> J["Operator: just release"]
-    J --> G["Guard: develop, version, pin, main ancestor, CI OK on SHA, resolve Rust"]
+    S["Signed bump pushed to sandbox"] --> C["sandbox CI OK"]
+    C --> D["Fast-forward develop to the tested SHA"]
+    D --> CI["develop CI OK"]
+    CI --> J["Operator runs just release"]
+    J --> G["Guard checks develop SHA, CI, version and main ancestry"]
     G --> B["Build legs: archives, deb, rpm"]
     G --> K["Crates: package and publish dry run"]
     B --> R["Release job: file set, SHA256SUMS, attestation, draft"]
@@ -72,7 +94,7 @@ flowchart TD
     V --> P["Publish s3m-core, then s3m, to crates.io"]
     V --> PC["PackageCloud"]
     V --> I["ghcr.io image: push, check binaries, attest, move tags"]
-    P --> W["just release waits for develop CI"]
+    P --> W["just release rechecks develop CI"]
     PC --> W
     I --> W
     CI --> W
@@ -86,6 +108,12 @@ finished jobs are not run again, the Rust version stays the one the guard resolv
 release left by a failed run is replaced, an already published release is kept (and
 re-checked), and a crate version crates.io already has is skipped.
 
+- **Bump failed before the signed commit was promoted.** Correct the reported
+  problem on `sandbox` and rerun the same bump.
+- **The sandbox push failed.** The signed commit is already local. Inspect
+  the error and retry the printed push command with that SHA.
+- **Dispatch returned no run ID or the terminal disconnected.** Inspect the
+  Release runs for the candidate SHA before dispatching again.
 - **Before the tag exists** nothing is public. Re-run, or fix the code on `sandbox`, get
   CI green, advance `develop` and run `just release` again.
 - **After the tag exists** the release is public. Later jobs (the check of the published

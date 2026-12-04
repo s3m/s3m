@@ -1,16 +1,16 @@
 ---
 name: Release
 
-# Run manually on `develop` (`just release`). The commit is the one Test & Build already
-# passed on develop; nothing is bumped or committed here. The run builds that commit and
-# publishes the GitHub release (which creates the tag), the crates, the container image
-# and PackageCloud. `main` is moved by `just release` once this run has succeeded and
-# develop's own Test & Build has finished
-# (a still-pending `CI OK` blocks protected-branch updates, even for the workflow's token).
-# A failed job is fixed by "Re-run failed jobs"; nothing is published before every build
-# job has succeeded.
+# The operator selects a tested develop SHA with `just release`.
+# The guard verifies that SHA and its develop CI before publishing artifacts.
+# Once the release succeeds, the recipe rechecks CI and fast-forwards main.
 on:
   workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full SHA of the tested develop commit
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -27,7 +27,6 @@ jobs:
     permissions:
       contents: read
       actions: read
-      checks: read
     outputs:
       version: ${{ steps.check.outputs.version }}
       package: ${{ steps.check.outputs.package }}
@@ -65,12 +64,17 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
           INFO_NAME: ${{ steps.info.outputs.name }}
           INFO_VERSION: ${{ steps.info.outputs.version }}
         run: |
           set -euo pipefail
           if [[ "${GITHUB_REF}" != refs/heads/develop ]]; then
             echo "::error::Run the release on develop (got ${GITHUB_REF})."
+            exit 1
+          fi
+          if [[ "${EXPECTED_SHA}" != "${GITHUB_SHA}" ]]; then
+            echo "::error::develop moved after the candidate was selected. Check CI for the new commit."
             exit 1
           fi
           version="${INFO_VERSION}"
@@ -89,7 +93,7 @@ jobs:
             exit 1
           fi
           if git rev-parse -q --verify "refs/tags/${version}" >/dev/null; then
-            echo "::error::${version} is already tagged; bump the version on develop first."
+            echo "::error::${version} is already tagged; bump the version on sandbox first."
             exit 1
           fi
           latest="$(git tag --list '[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1)"
@@ -101,15 +105,7 @@ jobs:
             echo "::error::main has commits that develop does not; merge main into develop first."
             exit 1
           fi
-          # `CI OK` is Test & Build's aggregate of every gating job; it must have
-          # succeeded on exactly this commit (a non-gating job, such as coverage, failing
-          # does not block the release).
-          passed="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}/check-runs?check_name=CI%20OK&status=completed" \
-            --jq '[.check_runs[] | select(.conclusion == "success")] | length')"
-          if [[ "${passed}" -lt 1 ]]; then
-            echo "::error::${GITHUB_SHA} has no successful CI OK check; wait for Test & Build to pass on develop."
-            exit 1
-          fi
+          bash .github/scripts/ci-ok-status.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
           {
             echo "version=${version}"
             echo "package=${package}"
