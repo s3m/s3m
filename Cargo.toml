@@ -70,7 +70,7 @@ env_logger = "0.11"
 futures = "0.3"
 http = "1"
 indicatif = "0.18"
-jiff = { version = "1.0", default-features = false, features = ["std"] }
+jiff = { version = "1.1", default-features = false, features = ["std"] }
 log = "0.4"
 md5 = "0.8"
 rand = "0.10.4"
@@ -110,6 +110,8 @@ tokio = { version = "1", features = ["process", "test-util"] }
 criterion = { version = "0.8", features = ["async_futures"] }
 md5 = "0.8"
 mockito = "1.7.2"
+# These response fixtures need byte-valued headers.
+wiremock = "0.6"
 ring = "0.17"
 rkyv = { version = "0.8", features = ["bytecheck"] }
 testcontainers = "0.28"

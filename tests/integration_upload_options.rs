@@ -8,6 +8,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
+use wiremock::{
+    MockServer, ResponseTemplate,
+    matchers::{body_bytes, method, path, query_param},
+};
 #[path = "support/upload_fixture.rs"]
 mod upload_fixture;
 #[cfg(target_os = "linux")]
@@ -797,25 +801,35 @@ fn multipart_upload_rejects_another_document_as_its_completion() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn single_put_reports_a_non_ascii_response_header() -> Result<()> {
-    let mut server = Server::new();
-    let fixture = Fixture::new(&server.url(), b"hello world")?;
+#[tokio::test]
+async fn single_put_preserves_non_ascii_request_and_response_headers() -> Result<()> {
+    let server = MockServer::start().await;
+    let fixture = Fixture::new(&server.uri(), b"hello world")?;
     let expiration = "rule-id=\"règle-45j\"";
-    let put = server
-        .mock("PUT", "/bucket/key")
-        .match_body("hello world")
-        .with_header("etag", "stored")
-        .with_header("x-amz-expiration", expiration)
+    wiremock::Mock::given(method("PUT"))
+        .and(path("/bucket/key"))
+        .and(body_bytes(b"hello world".as_slice()))
+        .and(|request: &wiremock::Request| {
+            request
+                .headers
+                .get("x-amz-meta-owner")
+                .is_some_and(|v| v.as_bytes() == "zoë".as_bytes())
+        })
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "stored")
+                .insert_header("x-amz-expiration", expiration.as_bytes()),
+        )
         .expect(1)
-        .create();
+        .mount(&server)
+        .await;
     let output = fixture
         .command()
+        .args(["--meta", "owner=zoë"])
         .arg(&fixture.source)
         .arg("s3/bucket/key")
         .output()?;
 
-    put.assert();
     ensure!(
         output.status.success(),
         "a non-ASCII Expiration header must not fail a stored single PUT: {}",
@@ -937,23 +951,41 @@ fn check_logged_authorization(entry: &str, request: &str) -> Result<()> {
 
 // #75: the completion headers are only shown. A value outside ASCII must not turn an
 // upload the server has already completed into a failure.
-#[test]
-fn multipart_upload_succeeds_when_a_reported_header_is_not_ascii() -> Result<()> {
+#[tokio::test]
+async fn multipart_upload_succeeds_when_a_reported_header_is_not_ascii() -> Result<()> {
     let expiration = "expiry-date=\"Sat, 09 Jan 2027 06:39:10 GMT\", rule-id=\"règle-45j\"";
     let payload = vec![9; 11 * MIB + 137];
-
-    let mut server = Server::new();
-    let fixture = Fixture::new(&server.url(), &payload)?;
-    let _init = initiate(&mut server).expect(1).create();
-    let _parts: Vec<_> = payload
-        .chunks(10 * MIB)
-        .enumerate()
-        .map(|(i, bytes)| part_mock(&mut server, i + 1, bytes).expect(1).create())
-        .collect();
-    let done = complete(&mut server)
-        .with_header("x-amz-expiration", expiration)
+    let server = MockServer::start().await;
+    let fixture = Fixture::new(&server.uri(), &payload)?;
+    wiremock::Mock::given(method("POST"))
+        .and(path("/bucket/key"))
+        .and(query_param("uploads", ""))
+        .respond_with(ResponseTemplate::new(200).set_body_string(INIT))
         .expect(1)
-        .create();
+        .mount(&server)
+        .await;
+    for (i, bytes) in payload.chunks(10 * MIB).enumerate() {
+        wiremock::Mock::given(method("PUT"))
+            .and(path("/bucket/key"))
+            .and(query_param("partNumber", (i + 1).to_string()))
+            .and(query_param("uploadId", "UP1"))
+            .and(body_bytes(bytes.to_vec()))
+            .respond_with(ResponseTemplate::new(200).insert_header("etag", "part"))
+            .expect(1)
+            .mount(&server)
+            .await;
+    }
+    wiremock::Mock::given(method("POST"))
+        .and(path("/bucket/key"))
+        .and(query_param("uploadId", "UP1"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(DONE)
+                .insert_header("x-amz-expiration", expiration.as_bytes()),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
 
     let output = fixture
         .command()
@@ -968,7 +1000,7 @@ fn multipart_upload_succeeds_when_a_reported_header_is_not_ascii() -> Result<()>
         "{stdout}{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    done.assert();
+    server.verify().await;
     let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
     let expected = format!("Expiration: {expiration}");
     for line in ["ETag: done", expected.as_str()] {

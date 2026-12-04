@@ -91,6 +91,20 @@ fn is_permanent_tls_error(error: &rustls::Error) -> bool {
     )
 }
 
+fn request_headers(headers: &BTreeMap<String, String>) -> Result<HeaderMap> {
+    // S3 accepts UTF-8 metadata. Preserve the bytes used to sign the request.
+    // https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingMetadata.html#UserMetadata
+    headers
+        .iter()
+        .map(|(name, value)| {
+            Ok((
+                name.parse::<HeaderName>()?,
+                HeaderValue::from_bytes(value.as_bytes())?,
+            ))
+        })
+        .collect()
+}
+
 fn headers_for_log(headers: &HeaderMap) -> HeaderMap {
     let mut headers = headers.clone();
     for (name, value) in &mut headers {
@@ -197,10 +211,7 @@ pub(crate) async fn request_with_file(
     progress: Option<ProgressCallback>,
     throttle: Option<usize>,
 ) -> Result<Response> {
-    let headers = headers
-        .iter()
-        .map(|(k, v)| Ok((k.parse::<HeaderName>()?, v.parse::<HeaderValue>()?)))
-        .collect::<Result<HeaderMap>>()?;
+    let headers = request_headers(headers)?;
 
     log::debug!(
         "HTTP method: {method}, Headers: {:#?}",
@@ -316,11 +327,7 @@ pub(crate) async fn send_part(
     request: MultipartRequest<'_>,
     transport: Option<&Transport>,
 ) -> Result<Response> {
-    let headers = request
-        .headers
-        .iter()
-        .map(|(k, v)| Ok((k.parse::<HeaderName>()?, v.parse::<HeaderValue>()?)))
-        .collect::<Result<HeaderMap>>()?;
+    let headers = request_headers(request.headers)?;
 
     log::debug!(
         "HTTP method: {}, Headers: {:#?}",
@@ -370,10 +377,7 @@ pub(crate) async fn send_payload(
     headers: &BTreeMap<String, String>,
     body: Bytes,
 ) -> Result<Response> {
-    let headers = headers
-        .iter()
-        .map(|(k, v)| Ok((k.parse::<HeaderName>()?, v.parse::<HeaderValue>()?)))
-        .collect::<Result<HeaderMap>>()?;
+    let headers = request_headers(headers)?;
 
     log::debug!(
         "HTTP method: {method}, Headers: {:#?}",

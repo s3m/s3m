@@ -14,6 +14,10 @@ use std::{
     process::{Command, Output},
 };
 use tempfile::{TempDir, tempdir};
+use wiremock::{
+    MockServer, ResponseTemplate,
+    matchers::{method, path},
+};
 
 const ACCESS_KEY: &str = "AKIDCOMMANDOPTIONS";
 const SECRET_KEY: &str = "cmd-0pt10ns-Secret-Never-Printed";
@@ -1226,16 +1230,20 @@ fn head_mock(server: &mut ServerGuard, expected: usize) -> Mock {
 // #75 review: a header that isn't ASCII (user metadata stored as raw UTF-8 here) made
 // `get -m` fail with "failed to convert header to a str". It is shown as far as it
 // can be read, next to the other headers.
-#[test]
-fn get_meta_shows_a_header_that_is_not_ascii() -> Result<()> {
-    let mut server = Server::new();
-    let head = server
-        .mock("HEAD", OBJECT_PATH)
-        .with_header("etag", "\"meta-etag\"")
-        .with_header("x-amz-meta-owner", "zoë")
+#[tokio::test]
+async fn get_meta_shows_a_header_that_is_not_ascii() -> Result<()> {
+    let server = MockServer::start().await;
+    wiremock::Mock::given(method("HEAD"))
+        .and(path(OBJECT_PATH))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("etag", "\"meta-etag\"".as_bytes())
+                .insert_header("x-amz-meta-owner", "zoë".as_bytes()),
+        )
         .expect(1)
-        .create();
-    let cli = Cli::new(&server.url())?;
+        .mount(&server)
+        .await;
+    let cli = Cli::new(&server.uri())?;
 
     let args = ["get", OBJECT, "-m"];
     let stdout = expect_exit(&cli.run(&args)?, 0, &args)?;
@@ -1248,7 +1256,7 @@ fn get_meta_shows_a_header_that_is_not_ascii() -> Result<()> {
     for expected in [("etag", "\"meta-etag\""), ("x-amz-meta-owner", "zoë")] {
         ensure!(fields.contains(&expected), "{expected:?} in {stdout}");
     }
-    head.assert();
+    server.verify().await;
     Ok(())
 }
 
@@ -1257,20 +1265,24 @@ fn get_meta_shows_a_header_that_is_not_ascii() -> Result<()> {
 // one with the six characters "\u{2028}" looked the same, and a changed object passed
 // for the uploaded one. A header that reads as ASCII is returned exactly as sent, and
 // an ETag that doesn't is left out.
-#[test]
-fn get_meta_never_rewrites_an_etag() -> Result<()> {
+#[tokio::test]
+async fn get_meta_never_rewrites_an_etag() -> Result<()> {
     for (etag, shown) in [
         (r#""a\u{2028}b""#, Some(r#""a\u{2028}b""#)),
         ("\"a\u{2028}b\"", None),
     ] {
-        let mut server = Server::new();
-        let head = server
-            .mock("HEAD", OBJECT_PATH)
-            .with_header("etag", etag)
-            .with_header("x-amz-meta-owner", "alice")
+        let server = MockServer::start().await;
+        wiremock::Mock::given(method("HEAD"))
+            .and(path(OBJECT_PATH))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("etag", etag.as_bytes())
+                    .insert_header("x-amz-meta-owner", "alice".as_bytes()),
+            )
             .expect(1)
-            .create();
-        let cli = Cli::new(&server.url())?;
+            .mount(&server)
+            .await;
+        let cli = Cli::new(&server.uri())?;
 
         let args = ["get", OBJECT, "-m"];
         let stdout = expect_exit(&cli.run(&args)?, 0, &args)?;
@@ -1286,7 +1298,7 @@ fn get_meta_never_rewrites_an_etag() -> Result<()> {
             .map(|(_, value)| *value);
         ensure!(printed == shown, "{etag:?}: {stdout}");
         ensure!(fields.contains(&("x-amz-meta-owner", "alice")), "{stdout}");
-        head.assert();
+        server.verify().await;
     }
     Ok(())
 }
