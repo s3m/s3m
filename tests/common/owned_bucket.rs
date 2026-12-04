@@ -1,8 +1,8 @@
-use super::{MinioContext, run_s3m_with_minio};
+use super::{RustFSContext, run_s3m_with_rustfs};
 
 /// Every test owns a fresh bucket; cleanup never addresses an existing fixture.
 pub struct OwnedBucket<'a> {
-    minio: &'a MinioContext,
+    rustfs: &'a RustFSContext,
     pub name: String,
     cleanup: CleanupBoundary,
 }
@@ -13,38 +13,38 @@ enum CleanupBoundary {
 }
 
 impl<'a> OwnedBucket<'a> {
-    pub fn new(minio: &'a MinioContext, label: &str) -> Self {
-        let cleanup = if minio.owns_disposable_service() {
+    pub fn new(rustfs: &'a RustFSContext, label: &str) -> Self {
+        let cleanup = if rustfs.owns_disposable_service() {
             CleanupBoundary::DisposableService
         } else {
             CleanupBoundary::Bucket
         };
         Self {
-            minio,
+            rustfs,
             name: format!("s3m-test-{:016x}-{}", rand::random::<u64>(), label),
             cleanup,
         }
     }
 
     /// Creates a fresh bucket and returns the guard that removes it.
-    pub async fn create(minio: &'a MinioContext, label: &str) -> Self {
-        let bucket = Self::new(minio, label);
-        minio
+    pub async fn create(rustfs: &'a RustFSContext, label: &str) -> Self {
+        let bucket = Self::new(rustfs, label);
+        rustfs
             .create_bucket(&bucket.name)
             .await
             .expect("Bucket creation");
         bucket
     }
 
-    pub fn retained(minio: &'a MinioContext, label: &str) -> Self {
+    pub fn retained(rustfs: &'a RustFSContext, label: &str) -> Self {
         assert!(
-            minio.owns_disposable_service(),
+            rustfs.owns_disposable_service(),
             "COMPLIANCE fixtures require an owned disposable service before creating data; \
-             use `just test-integration` or unset MINIO_ENDPOINT for managed containers. \
+             use `just test-integration` or unset RUSTFS_ENDPOINT for managed containers. \
              External owners must supply S3M_DISPOSABLE_OBJECT_LOCK_ENDPOINT and \
              S3M_DISPOSABLE_OBJECT_LOCK_CONTAINER_ID and remove their service on every exit"
         );
-        Self::new(minio, label)
+        Self::new(rustfs, label)
     }
 }
 
@@ -55,12 +55,12 @@ impl Drop for OwnedBucket<'_> {
                 eprintln!(
                     "owned bucket {}: cleanup belongs to disposable service at {}",
                     self.name,
-                    self.minio.endpoint()
+                    self.rustfs.endpoint()
                 );
             }
             CleanupBoundary::Bucket => {
-                let result = run_s3m_with_minio(
-                    self.minio,
+                let result = run_s3m_with_rustfs(
+                    self.rustfs,
                     &[
                         "rm",
                         "-b",

@@ -23,8 +23,8 @@
 mod common;
 
 use common::{
-    MinioContext, create_config_file, create_config_file_with_options, get_s3m_binary, run_s3m,
-    run_s3m_with_minio,
+    RustFSContext, create_config_file, create_config_file_with_options, get_s3m_binary, run_s3m,
+    run_s3m_with_rustfs,
 };
 use std::fs;
 use std::io::Write;
@@ -85,12 +85,12 @@ async fn test_binary_help() {
 
 #[tokio::test]
 async fn test_e2e_create_bucket() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-test-bucket";
 
     // Create bucket using s3m (format: s3/<bucket-name> where 's3' is the host from config.yml)
-    let output = run_s3m_with_minio(&minio, &["cb", &format!("s3/{}", bucket_name)]);
+    let output = run_s3m_with_rustfs(&rustfs, &["cb", &format!("s3/{}", bucket_name)]);
 
     // May succeed or return error if bucket exists
     // The important thing is the command runs
@@ -108,10 +108,10 @@ async fn test_e2e_create_bucket() {
 
 #[tokio::test]
 async fn test_e2e_put_and_get_object() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-put-get-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -126,7 +126,7 @@ async fn test_e2e_put_and_get_object() {
     let s3_uri = format!("s3/{}/test-object.txt", bucket_name);
 
     // Upload file
-    let put_output = run_s3m_with_minio(&minio, &[file_path, &s3_uri]);
+    let put_output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri]);
 
     let put_stderr = String::from_utf8_lossy(&put_output.stderr);
     let put_stdout = String::from_utf8_lossy(&put_output.stdout);
@@ -145,7 +145,7 @@ async fn test_e2e_put_and_get_object() {
     let download_path = download_dir.path().join("downloaded.txt");
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
-    let get_output = run_s3m_with_minio(&minio, &["get", &s3_uri, download_path_str]);
+    let get_output = run_s3m_with_rustfs(&rustfs, &["get", &s3_uri, download_path_str]);
 
     let get_stderr = String::from_utf8_lossy(&get_output.stderr);
     let get_stdout = String::from_utf8_lossy(&get_output.stdout);
@@ -170,10 +170,10 @@ async fn test_e2e_put_and_get_object() {
 
 #[tokio::test]
 async fn test_e2e_list_objects() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-list-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -189,11 +189,11 @@ async fn test_e2e_list_objects() {
     let s3_uri = format!("s3/{}/list-test.txt", bucket_name);
 
     // Upload file first
-    run_s3m_with_minio(&minio, &[file_path, &s3_uri]);
+    run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri]);
 
     // List objects
     let list_uri = format!("s3/{}/", bucket_name);
-    let list_output = run_s3m_with_minio(&minio, &["ls", &list_uri]);
+    let list_output = run_s3m_with_rustfs(&rustfs, &["ls", &list_uri]);
 
     let list_stdout = String::from_utf8_lossy(&list_output.stdout);
     let list_stderr = String::from_utf8_lossy(&list_output.stderr);
@@ -212,10 +212,10 @@ async fn test_e2e_list_objects() {
 
 #[tokio::test]
 async fn test_e2e_delete_object() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-delete-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -231,10 +231,10 @@ async fn test_e2e_delete_object() {
     let s3_uri = format!("s3/{}/delete-test.txt", bucket_name);
 
     // Upload file
-    run_s3m_with_minio(&minio, &[file_path, &s3_uri]);
+    run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri]);
 
     // Delete object
-    let delete_output = run_s3m_with_minio(&minio, &["rm", &s3_uri]);
+    let delete_output = run_s3m_with_rustfs(&rustfs, &["rm", &s3_uri]);
 
     let delete_stdout = String::from_utf8_lossy(&delete_output.stdout);
     let delete_stderr = String::from_utf8_lossy(&delete_output.stderr);
@@ -245,10 +245,10 @@ async fn test_e2e_delete_object() {
 
 #[tokio::test]
 async fn test_e2e_large_file_multipart() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-multipart-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -267,8 +267,8 @@ async fn test_e2e_large_file_multipart() {
     let s3_uri = format!("s3/{}/large-file.bin", bucket_name);
 
     // Upload with multipart
-    let upload_output = run_s3m_with_minio(
-        &minio,
+    let upload_output = run_s3m_with_rustfs(
+        &rustfs,
         &[file_path_str, &s3_uri, "--buffer", "10485760"], // 10MB buffer
     );
 
@@ -281,10 +281,10 @@ async fn test_e2e_large_file_multipart() {
 
 #[tokio::test]
 async fn test_e2e_compressed_upload() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-compress-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -301,7 +301,7 @@ async fn test_e2e_compressed_upload() {
     let s3_uri = format!("s3/{}/compressed.txt.zst", bucket_name);
 
     // Upload with compression
-    let output = run_s3m_with_minio(&minio, &[file_path, &s3_uri, "--compress"]);
+    let output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri, "--compress"]);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -312,10 +312,10 @@ async fn test_e2e_compressed_upload() {
 
 #[tokio::test]
 async fn test_e2e_encrypted_upload() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-encrypt-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -335,9 +335,9 @@ async fn test_e2e_encrypted_upload() {
 
     // Create config with encryption
     let config_file = create_config_file_with_options(
-        minio.endpoint(),
-        minio.access_key(),
-        minio.secret_key(),
+        rustfs.endpoint(),
+        rustfs.access_key(),
+        rustfs.secret_key(),
         Some(enc_key),
         false,
     );
@@ -366,10 +366,10 @@ async fn test_e2e_encrypted_upload() {
 
 #[tokio::test]
 async fn test_e2e_show_command() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-show-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -385,10 +385,10 @@ async fn test_e2e_show_command() {
     let s3_uri = format!("s3/{}/show-test.txt", bucket_name);
 
     // Upload file
-    run_s3m_with_minio(&minio, &[file_path, &s3_uri]);
+    run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri]);
 
     // Show object metadata
-    let show_output = run_s3m_with_minio(&minio, &["show", &s3_uri]);
+    let show_output = run_s3m_with_rustfs(&rustfs, &["show", &s3_uri]);
 
     let show_stdout = String::from_utf8_lossy(&show_output.stdout);
     let show_stderr = String::from_utf8_lossy(&show_output.stderr);
@@ -399,18 +399,18 @@ async fn test_e2e_show_command() {
 
 #[tokio::test]
 async fn test_e2e_concurrent_uploads() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-concurrent-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
 
     // Extract connection details for use in spawned tasks
-    let endpoint = minio.endpoint().to_string();
-    let access_key = minio.access_key().to_string();
-    let secret_key = minio.secret_key().to_string();
+    let endpoint = rustfs.endpoint().to_string();
+    let access_key = rustfs.access_key().to_string();
+    let secret_key = rustfs.secret_key().to_string();
 
     // Create multiple test files
     let mut handles = vec![];
@@ -465,10 +465,10 @@ async fn test_e2e_concurrent_uploads() {
 
 #[tokio::test]
 async fn test_e2e_checksum_validation() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-checksum-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -484,7 +484,7 @@ async fn test_e2e_checksum_validation() {
     let s3_uri = format!("s3/{}/checksum-test.txt", bucket_name);
 
     // Upload with SHA256 checksum
-    let output = run_s3m_with_minio(&minio, &[file_path, &s3_uri, "--checksum", "sha256"]);
+    let output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri, "--checksum", "sha256"]);
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -495,10 +495,10 @@ async fn test_e2e_checksum_validation() {
 
 #[tokio::test]
 async fn test_e2e_different_buffer_sizes() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-buffer-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -516,7 +516,7 @@ async fn test_e2e_different_buffer_sizes() {
         let file_path = test_file.path().to_str().expect("Invalid path");
         let s3_uri = format!("s3/{}/buffer-test-{}.txt", bucket_name, i);
 
-        let output = run_s3m_with_minio(&minio, &[file_path, &s3_uri, "--buffer", buffer_size]);
+        let output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri, "--buffer", buffer_size]);
 
         println!("Buffer size {} result: {:?}", buffer_size, output.status);
     }
@@ -563,10 +563,10 @@ fn create_test_file_with_content(size: usize, pattern: &str) -> NamedTempFile {
 
 #[tokio::test]
 async fn test_e2e_normal_upload_with_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-hash-normal";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -579,7 +579,7 @@ async fn test_e2e_normal_upload_with_hash() {
     let s3_uri = format!("s3/{}/normal-upload.dat", bucket_name);
 
     // Upload file
-    let upload_output = run_s3m_with_minio(&minio, &[file_path, &s3_uri]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri]);
     assert!(upload_output.status.success(), "Upload should succeed");
 
     // Download file
@@ -587,7 +587,7 @@ async fn test_e2e_normal_upload_with_hash() {
     let download_path = download_dir.path().join("downloaded.dat");
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri, download_path_str]);
+    let download_output = run_s3m_with_rustfs(&rustfs, &["get", &s3_uri, download_path_str]);
     assert!(download_output.status.success(), "Download should succeed");
 
     // Verify hash matches
@@ -602,10 +602,10 @@ async fn test_e2e_normal_upload_with_hash() {
 
 #[tokio::test]
 async fn test_e2e_multipart_upload_with_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-hash-multipart";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -618,7 +618,7 @@ async fn test_e2e_multipart_upload_with_hash() {
     let s3_uri = format!("s3/{}/multipart-upload.dat", bucket_name);
 
     // Upload with 10MB buffer to trigger multipart
-    let upload_output = run_s3m_with_minio(&minio, &[file_path, &s3_uri, "--buffer", "10485760"]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri, "--buffer", "10485760"]);
     assert!(
         upload_output.status.success(),
         "Multipart upload should succeed"
@@ -629,7 +629,7 @@ async fn test_e2e_multipart_upload_with_hash() {
     let download_path = download_dir.path().join("downloaded-multipart.dat");
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri, download_path_str]);
+    let download_output = run_s3m_with_rustfs(&rustfs, &["get", &s3_uri, download_path_str]);
     assert!(download_output.status.success(), "Download should succeed");
 
     // Verify hash matches
@@ -644,10 +644,10 @@ async fn test_e2e_multipart_upload_with_hash() {
 
 #[tokio::test]
 async fn test_e2e_stdin_upload() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-stdin";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -656,7 +656,8 @@ async fn test_e2e_stdin_upload() {
     let s3_uri = format!("s3/{}/stdin-upload.txt", bucket_name);
 
     // Create config file
-    let config_file = create_config_file(minio.endpoint(), minio.access_key(), minio.secret_key());
+    let config_file =
+        create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
     let binary = get_s3m_binary();
@@ -685,7 +686,7 @@ async fn test_e2e_stdin_upload() {
     let download_path = download_dir.path().join("stdin-downloaded.txt");
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri, download_path_str]);
+    let download_output = run_s3m_with_rustfs(&rustfs, &["get", &s3_uri, download_path_str]);
     assert!(download_output.status.success(), "Download should succeed");
 
     // Verify content matches
@@ -701,10 +702,10 @@ async fn test_e2e_stdin_upload() {
 
 #[tokio::test]
 async fn test_e2e_compress_with_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-compress";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -717,7 +718,7 @@ async fn test_e2e_compress_with_hash() {
     let s3_uri = format!("s3/{}/compressed-file.dat", bucket_name);
 
     // Upload with compression
-    let upload_output = run_s3m_with_minio(&minio, &["--compress", file_path, &s3_uri]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &["--compress", file_path, &s3_uri]);
     assert!(
         upload_output.status.success(),
         "Compressed upload should succeed"
@@ -730,7 +731,8 @@ async fn test_e2e_compress_with_hash() {
 
     // Download the compressed file (s3m adds .zst extension)
     let s3_uri_with_ext = format!("{}.zst", s3_uri);
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri_with_ext, download_path_str]);
+    let download_output =
+        run_s3m_with_rustfs(&rustfs, &["get", &s3_uri_with_ext, download_path_str]);
     assert!(
         download_output.status.success(),
         "Download compressed file should succeed"
@@ -748,10 +750,10 @@ async fn test_e2e_compress_with_hash() {
 
 #[tokio::test]
 async fn test_e2e_compress_with_existing_extension() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-compress-ext";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -762,7 +764,7 @@ async fn test_e2e_compress_with_existing_extension() {
     let s3_uri = format!("s3/{}/file.txt", bucket_name);
 
     // Upload with compression
-    let upload_output = run_s3m_with_minio(&minio, &["--compress", file_path, &s3_uri]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &["--compress", file_path, &s3_uri]);
     assert!(upload_output.status.success(), "Upload should succeed");
 
     // Download - s3m should have created file.txt.zst
@@ -771,7 +773,8 @@ async fn test_e2e_compress_with_existing_extension() {
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
     let s3_uri_with_ext = format!("{}.zst", s3_uri);
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri_with_ext, download_path_str]);
+    let download_output =
+        run_s3m_with_rustfs(&rustfs, &["get", &s3_uri_with_ext, download_path_str]);
     assert!(download_output.status.success(), "Download should succeed");
 
     assert!(
@@ -784,10 +787,10 @@ async fn test_e2e_compress_with_existing_extension() {
 
 #[tokio::test]
 async fn test_e2e_compress_and_encrypt_with_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-compress-encrypt";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -801,9 +804,9 @@ async fn test_e2e_compress_and_encrypt_with_hash() {
 
     // Create config with compression and encryption
     let config_file = create_config_file_with_options(
-        minio.endpoint(),
-        minio.access_key(),
-        minio.secret_key(),
+        rustfs.endpoint(),
+        rustfs.access_key(),
+        rustfs.secret_key(),
         Some(enc_key),
         true,
     );
@@ -829,7 +832,8 @@ async fn test_e2e_compress_and_encrypt_with_hash() {
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
     let s3_uri_with_ext = format!("{}.zst.enc", s3_uri);
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri_with_ext, download_path_str]);
+    let download_output =
+        run_s3m_with_rustfs(&rustfs, &["get", &s3_uri_with_ext, download_path_str]);
     assert!(download_output.status.success(), "Download should succeed");
 
     assert!(
@@ -843,10 +847,10 @@ async fn test_e2e_compress_and_encrypt_with_hash() {
 
 #[tokio::test]
 async fn test_e2e_encrypt_only_with_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-encrypt-only";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -860,9 +864,9 @@ async fn test_e2e_encrypt_only_with_hash() {
 
     // Create config with encryption only
     let config_file = create_config_file_with_options(
-        minio.endpoint(),
-        minio.access_key(),
-        minio.secret_key(),
+        rustfs.endpoint(),
+        rustfs.access_key(),
+        rustfs.secret_key(),
         Some(enc_key),
         false,
     );
@@ -889,7 +893,7 @@ async fn test_e2e_encrypt_only_with_hash() {
 
     let s3_uri_with_enc = format!("{}.enc", s3_uri);
     let download_output =
-        run_s3m_with_minio(&minio, &["get", &s3_uri_with_enc, encrypted_path_str]);
+        run_s3m_with_rustfs(&rustfs, &["get", &s3_uri_with_enc, encrypted_path_str]);
     assert!(
         download_output.status.success(),
         "Download encrypted file should succeed"
@@ -906,10 +910,10 @@ async fn test_e2e_encrypt_only_with_hash() {
 
 #[tokio::test]
 async fn test_e2e_decrypt_and_verify_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-decrypt-verify";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -923,9 +927,9 @@ async fn test_e2e_decrypt_and_verify_hash() {
 
     // Create config with encryption
     let config_file = create_config_file_with_options(
-        minio.endpoint(),
-        minio.access_key(),
-        minio.secret_key(),
+        rustfs.endpoint(),
+        rustfs.access_key(),
+        rustfs.secret_key(),
         Some(enc_key),
         false,
     );
@@ -980,10 +984,10 @@ async fn test_e2e_decrypt_and_verify_hash() {
 
 #[tokio::test]
 async fn test_e2e_decompress_and_verify_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-decompress-verify";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -995,7 +999,7 @@ async fn test_e2e_decompress_and_verify_hash() {
     let s3_uri = format!("s3/{}/decompress-test.dat", bucket_name);
 
     // Upload compressed
-    let upload_output = run_s3m_with_minio(&minio, &["--compress", file_path, &s3_uri]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &["--compress", file_path, &s3_uri]);
     assert!(
         upload_output.status.success(),
         "Compressed upload should succeed"
@@ -1008,7 +1012,7 @@ async fn test_e2e_decompress_and_verify_hash() {
 
     let s3_uri_zst = format!("{}.zst", s3_uri);
     let download_compressed =
-        run_s3m_with_minio(&minio, &["get", &s3_uri_zst, compressed_path_str]);
+        run_s3m_with_rustfs(&rustfs, &["get", &s3_uri_zst, compressed_path_str]);
     assert!(
         download_compressed.status.success(),
         "Download compressed file should succeed"

@@ -24,12 +24,12 @@ container:
     --name ${RUSTFS_CONTAINER_NAME} \
     -p 9000:9000 \
     -p 9001:9001 \
-    -e RUSTFS_ACCESS_KEY=minioadmin \
-    -e RUSTFS_SECRET_KEY=minioadmin \
+    -e RUSTFS_ACCESS_KEY=rustfsadmin \
+    -e RUSTFS_SECRET_KEY=rustfsadmin \
     ghcr.io/rustfs/rustfs:1.0.0
 
   echo "Waiting for RustFS to be ready..."
-  timeout 30 bash -c 'until curl -sf http://localhost:9000/minio/health/live &>/dev/null; do sleep 1; done' || {
+  timeout 30 bash -c 'until curl -sf http://localhost:9000/health/ready &>/dev/null; do sleep 1; done' || {
     echo "❌ RustFS failed to become healthy"
     podman logs ${RUSTFS_CONTAINER_NAME}
     exit 1
@@ -45,7 +45,7 @@ test-debug:
   echo "🔍 Checking RustFS setup..."
 
   # Check if RustFS is accessible
-  if curl -sf http://localhost:9000/minio/health/live &>/dev/null; then
+  if curl -sf http://localhost:9000/health/ready &>/dev/null; then
     echo "✅ RustFS is accessible at http://localhost:9000"
   else
     echo "❌ RustFS is NOT accessible at http://localhost:9000"
@@ -53,54 +53,23 @@ test-debug:
   fi
 
   # Set and verify environment variables
-  export MINIO_ENDPOINT=http://localhost:9000
-  export MINIO_ACCESS_KEY=minioadmin
-  export MINIO_SECRET_KEY=minioadmin
+  export RUSTFS_ENDPOINT=http://localhost:9000
+  export RUSTFS_ACCESS_KEY=rustfsadmin
+  export RUSTFS_SECRET_KEY=rustfsadmin
 
   echo "✅ Environment variables:"
-  echo "   MINIO_ENDPOINT=${MINIO_ENDPOINT}"
-  echo "   MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY}"
-  echo "   MINIO_SECRET_KEY=${MINIO_SECRET_KEY}"
+  echo "   RUSTFS_ENDPOINT=${RUSTFS_ENDPOINT}"
+  echo "   RUSTFS_ACCESS_KEY=${RUSTFS_ACCESS_KEY}"
+  echo "   RUSTFS_SECRET_KEY=${RUSTFS_SECRET_KEY}"
 
   echo ""
   echo "🧪 Running single test with debug output..."
   cargo test --test e2e_binary test_binary_version -- --nocapture
 
 # Run e2e tests in an owned disposable RustFS service, or an explicit external one.
+[positional-arguments]
 test-integration *args:
-  #!/usr/bin/env bash
-  set -euo pipefail
-
-  if [[ -z "${MINIO_ENDPOINT+x}" ]]; then
-    # A fresh service is the cleanup boundary for COMPLIANCE retention.
-    # Never reuse or remove the separately managed `just container` service.
-    id=$(podman run -d \
-      -p 127.0.0.1::9000 \
-      --tmpfs /data:rw,mode=1777 --tmpfs /logs:rw,mode=1777 \
-      -e RUSTFS_ACCESS_KEY=minioadmin -e RUSTFS_SECRET_KEY=minioadmin \
-      ghcr.io/rustfs/rustfs:1.0.0)
-    cleanup() {
-      status=$?
-      trap - EXIT
-      podman rm -f "$id" || status=$?
-      exit "$status"
-    }
-    trap cleanup EXIT
-    address=$(podman port "$id" 9000/tcp)
-    export MINIO_ENDPOINT="http://${address}"
-    export MINIO_ACCESS_KEY=minioadmin MINIO_SECRET_KEY=minioadmin
-    export S3M_DISPOSABLE_OBJECT_LOCK_ENDPOINT="$MINIO_ENDPOINT"
-    export S3M_DISPOSABLE_OBJECT_LOCK_CONTAINER_ID="$id"
-    timeout 30 bash -c 'until curl -sf "$MINIO_ENDPOINT/minio/health/live" >/dev/null; do sleep 1; done'
-  fi
-
-  # Explicit external endpoints retain the MINIO_* contract. Retained fixtures
-  # require the caller's matching disposable endpoint/container opt-in.
-  export MINIO_ACCESS_KEY=${MINIO_ACCESS_KEY:-minioadmin}
-  export MINIO_SECRET_KEY=${MINIO_SECRET_KEY:-minioadmin}
-
-  echo "🧪 Running e2e tests with RustFS..."
-  cargo test --tests {{args}} -- --test-threads=1
+  ./scripts/test-with-podman.sh "$@"
 
 # `just test-stress` runs the streams tests 100 times; `just test-stress 300
 # --workspace --lib` runs the unit tests 300 times. The output of each failed run

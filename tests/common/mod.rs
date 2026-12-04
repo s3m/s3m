@@ -1,23 +1,20 @@
 //! Common test helpers for e2e integration tests
 //!
 //! This module contains shared utilities used across all e2e test files:
-//! - `MinioContext`: Manages the S3 test environment (external or `RustFS` container-based)
+//! - `RustFSContext`: Manages the S3 test environment (external or `RustFS` container-based)
 //! - Config file helpers: Create temporary s3m config files
 //! - S3m binary helpers: Run s3m commands with proper setup
 //! - Test file helpers: Create test files and calculate hashes
 
 #![allow(dead_code, unused_imports, clippy::indexing_slicing)]
 
-#[path = "../support/minio_runtime.rs"]
-mod minio_runtime;
 pub mod owned_bucket;
 mod rustfs;
+#[path = "../support/rustfs_runtime.rs"]
+mod rustfs_runtime;
 
-use minio_runtime::MinioRuntime;
-pub use rustfs::{
-    MINIO_ROOT_PASSWORD, MINIO_ROOT_USER, MinioContainer, RUSTFS_ROOT_PASSWORD, RUSTFS_ROOT_USER,
-    RustFSContainer,
-};
+pub use rustfs::{RUSTFS_ROOT_PASSWORD, RUSTFS_ROOT_USER, RustFSContainer};
+use rustfs_runtime::RustFSRuntime;
 
 use std::env;
 use std::io::Write;
@@ -67,19 +64,16 @@ hosts:
 }
 
 /// S3 test context - either external or `RustFS` testcontainer-based
-pub enum MinioContext {
+pub enum RustFSContext {
     External {
         endpoint: String,
         access_key: String,
         secret_key: String,
     },
-    Container(Box<MinioContainer>),
+    Container(Box<RustFSContainer>),
 }
 
-/// Type alias for `MinioContext` using `RustFS` terminology
-pub type RustFSContext = MinioContext;
-
-impl MinioContext {
+impl RustFSContext {
     /// Whether retained fixtures are owned by a disposable service boundary.
     ///
     /// External runners must identify the exact endpoint and container they
@@ -119,55 +113,55 @@ impl MinioContext {
 
     /// Use the configured endpoint or start a `RustFS` container.
     pub async fn get_or_start() -> Self {
-        match minio_runtime::resolve_minio_runtime(MINIO_ROOT_USER, MINIO_ROOT_PASSWORD) {
-            MinioRuntime::External(config) => {
+        match rustfs_runtime::resolve_rustfs_runtime(RUSTFS_ROOT_USER, RUSTFS_ROOT_PASSWORD) {
+            RustFSRuntime::External(config) => {
                 println!("Using external S3 endpoint at {}", config.endpoint);
 
-                MinioContext::External {
+                RustFSContext::External {
                     endpoint: config.endpoint,
                     access_key: config.access_key,
                     secret_key: config.secret_key,
                 }
             }
-            MinioRuntime::ManagedContainer { podman_socket } => {
+            RustFSRuntime::ManagedContainer { podman_socket } => {
                 if let Some(socket) = podman_socket {
                     println!("Auto-configured Podman socket at {}", socket.display());
                 }
 
                 println!("Starting RustFS testcontainer");
-                let container = MinioContainer::start().await;
+                let container = RustFSContainer::start().await;
                 container.wait_for_ready().await.expect("RustFS ready");
-                MinioContext::Container(Box::new(container))
+                RustFSContext::Container(Box::new(container))
             }
         }
     }
 
     pub fn endpoint(&self) -> &str {
         match self {
-            MinioContext::External { endpoint, .. } => endpoint,
-            MinioContext::Container(c) => c.endpoint(),
+            RustFSContext::External { endpoint, .. } => endpoint,
+            RustFSContext::Container(c) => c.endpoint(),
         }
     }
 
     pub fn access_key(&self) -> &str {
         match self {
-            MinioContext::External { access_key, .. } => access_key,
-            MinioContext::Container(c) => &c.access_key,
+            RustFSContext::External { access_key, .. } => access_key,
+            RustFSContext::Container(c) => &c.access_key,
         }
     }
 
     pub fn secret_key(&self) -> &str {
         match self {
-            MinioContext::External { secret_key, .. } => secret_key,
-            MinioContext::Container(c) => &c.secret_key,
+            RustFSContext::External { secret_key, .. } => secret_key,
+            RustFSContext::Container(c) => &c.secret_key,
         }
     }
 
     pub async fn create_bucket(&self, bucket_name: &str) -> anyhow::Result<()> {
         match self {
-            MinioContext::External { .. } => {
+            RustFSContext::External { .. } => {
                 // Create bucket using s3m binary (which handles auth properly)
-                let output = run_s3m_with_minio(self, &["cb", &format!("s3/{bucket_name}")]);
+                let output = run_s3m_with_rustfs(self, &["cb", &format!("s3/{bucket_name}")]);
 
                 if output.status.success() {
                     Ok(())
@@ -183,7 +177,7 @@ impl MinioContext {
                     }
                 }
             }
-            MinioContext::Container(c) => c.create_bucket(bucket_name).await,
+            RustFSContext::Container(c) => c.create_bucket(bucket_name).await,
         }
     }
 }
@@ -194,8 +188,9 @@ pub fn get_s3m_binary() -> PathBuf {
 }
 
 /// Run s3m command with the S3 test context - creates a config file automatically.
-pub fn run_s3m_with_minio(minio: &MinioContext, args: &[&str]) -> std::process::Output {
-    let config_file = create_config_file(minio.endpoint(), minio.access_key(), minio.secret_key());
+pub fn run_s3m_with_rustfs(rustfs: &RustFSContext, args: &[&str]) -> std::process::Output {
+    let config_file =
+        create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
     let binary = get_s3m_binary();
@@ -214,9 +209,6 @@ pub fn run_s3m_with_minio(minio: &MinioContext, args: &[&str]) -> std::process::
 
     output
 }
-
-/// Alias for `run_s3m_with_minio` with `RustFS` naming
-pub use run_s3m_with_minio as run_s3m_with_rustfs;
 
 /// Run s3m command without config (for --version, --help, etc.)
 pub fn run_s3m(args: &[&str]) -> std::process::Output {

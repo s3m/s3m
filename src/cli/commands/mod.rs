@@ -80,7 +80,7 @@ Path format:
 What is 'host'?
   A host is a named entry in ~/.config/s3m/config.yml, for example:
     aws
-    minio
+    rustfs
     backblaze
 
 Examples:
@@ -217,7 +217,7 @@ fn add_transfer_args(cmd: Command, config_streams_path: &Path) -> Command {
         .arg(
             Arg::new("arguments")
             .help("/path/to/file host/bucket/object")
-            .long_help("Upload syntax:\n  /path/to/file host/bucket/object\n\nExamples:\n  file.dat s3/my-bucket/file.dat\n  /backups/db.sql minio/backups/db.sql\n\nWhen using --pipe, only the destination object path is required:\n  s3/backups/db.sql")
+            .long_help("Upload syntax:\n  /path/to/file host/bucket/object\n\nExamples:\n  file.dat s3/my-bucket/file.dat\n  /backups/db.sql rustfs/backups/db.sql\n\nWhen using --pipe, only the destination object path is required:\n  s3/backups/db.sql")
             .required_unless_present_any(["clean", "decrypt"])
             .num_args(1..=2)
         );

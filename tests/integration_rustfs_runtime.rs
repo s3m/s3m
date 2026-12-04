@@ -1,26 +1,26 @@
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::missing_panics_doc)]
 
-#[path = "support/minio_runtime.rs"]
-mod minio_runtime;
+#[path = "support/rustfs_runtime.rs"]
+mod rustfs_runtime;
 
-use minio_runtime::{MinioRuntime, lock_runtime_env, resolve_minio_runtime};
+use rustfs_runtime::{RustFSRuntime, lock_runtime_env, resolve_rustfs_runtime};
 use std::env;
 use std::fs;
 use tempfile::TempDir;
 
 #[test]
-fn resolve_uses_external_minio_when_endpoint_is_set() {
+fn resolve_uses_external_rustfs_when_endpoint_is_set() {
     let _env_guard = TestEnv::new();
 
-    TestEnv::set("MINIO_ENDPOINT", "http://127.0.0.1:9000");
-    TestEnv::set("MINIO_ACCESS_KEY", "access");
-    TestEnv::set("MINIO_SECRET_KEY", "secret");
+    TestEnv::set("RUSTFS_ENDPOINT", "http://127.0.0.1:9000");
+    TestEnv::set("RUSTFS_ACCESS_KEY", "access");
+    TestEnv::set("RUSTFS_SECRET_KEY", "secret");
 
-    let runtime = resolve_minio_runtime("default-access", "default-secret");
+    let runtime = resolve_rustfs_runtime("default-access", "default-secret");
 
     assert_eq!(
         runtime,
-        MinioRuntime::External(minio_runtime::ExternalMinioConfig {
+        RustFSRuntime::External(rustfs_runtime::ExternalRustFSConfig {
             endpoint: "http://127.0.0.1:9000".to_string(),
             access_key: "access".to_string(),
             secret_key: "secret".to_string(),
@@ -36,9 +36,9 @@ fn resolve_autoconfigures_podman_socket_when_available() {
     fs::create_dir_all(socket.parent().expect("socket parent")).expect("socket dir");
     fs::write(&socket, "").expect("socket file");
 
-    TestEnv::remove("MINIO_ENDPOINT");
-    TestEnv::remove("MINIO_ACCESS_KEY");
-    TestEnv::remove("MINIO_SECRET_KEY");
+    TestEnv::remove("RUSTFS_ENDPOINT");
+    TestEnv::remove("RUSTFS_ACCESS_KEY");
+    TestEnv::remove("RUSTFS_SECRET_KEY");
     TestEnv::remove("DOCKER_HOST");
     TestEnv::remove("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE");
     TestEnv::remove("TESTCONTAINERS_RYUK_DISABLED");
@@ -47,11 +47,11 @@ fn resolve_autoconfigures_podman_socket_when_available() {
         tempdir.path().to_str().expect("utf8 tempdir"),
     );
 
-    let runtime = resolve_minio_runtime("default-access", "default-secret");
+    let runtime = resolve_rustfs_runtime("default-access", "default-secret");
 
     assert_eq!(
         runtime,
-        MinioRuntime::ManagedContainer {
+        RustFSRuntime::ManagedContainer {
             podman_socket: Some(socket.clone()),
         }
     );
@@ -77,9 +77,9 @@ fn resolve_does_not_override_existing_container_runtime_env() {
     fs::create_dir_all(socket.parent().expect("socket parent")).expect("socket dir");
     fs::write(&socket, "").expect("socket file");
 
-    TestEnv::remove("MINIO_ENDPOINT");
-    TestEnv::remove("MINIO_ACCESS_KEY");
-    TestEnv::remove("MINIO_SECRET_KEY");
+    TestEnv::remove("RUSTFS_ENDPOINT");
+    TestEnv::remove("RUSTFS_ACCESS_KEY");
+    TestEnv::remove("RUSTFS_SECRET_KEY");
     TestEnv::remove("TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE");
     TestEnv::remove("TESTCONTAINERS_RYUK_DISABLED");
     TestEnv::set(
@@ -88,11 +88,11 @@ fn resolve_does_not_override_existing_container_runtime_env() {
     );
     TestEnv::set("DOCKER_HOST", "unix:///already-configured.sock");
 
-    let runtime = resolve_minio_runtime("default-access", "default-secret");
+    let runtime = resolve_rustfs_runtime("default-access", "default-secret");
 
     assert_eq!(
         runtime,
-        MinioRuntime::ManagedContainer {
+        RustFSRuntime::ManagedContainer {
             podman_socket: None,
         }
     );
@@ -111,9 +111,9 @@ struct TestEnv {
 impl TestEnv {
     fn new() -> Self {
         let keys = [
-            "MINIO_ENDPOINT",
-            "MINIO_ACCESS_KEY",
-            "MINIO_SECRET_KEY",
+            "RUSTFS_ENDPOINT",
+            "RUSTFS_ACCESS_KEY",
+            "RUSTFS_SECRET_KEY",
             "DOCKER_HOST",
             "TESTCONTAINERS_DOCKER_SOCKET_OVERRIDE",
             "TESTCONTAINERS_RYUK_DISABLED",

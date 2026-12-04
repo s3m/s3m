@@ -10,7 +10,8 @@
 mod common;
 
 use common::{
-    MinioContext, create_config_file, get_s3m_binary, owned_bucket::OwnedBucket, run_s3m_with_minio,
+    RustFSContext, create_config_file, get_s3m_binary, owned_bucket::OwnedBucket,
+    run_s3m_with_rustfs,
 };
 use mockito::{Matcher, Server};
 use s3m::s3::{Credentials, Region, S3, actions::CreateMultipartUpload};
@@ -27,24 +28,24 @@ fn payload_file(content: &[u8]) -> NamedTempFile {
     file
 }
 
-fn upload_keys(minio: &MinioContext, bucket: &str, path: &str, keys: &[&str]) {
+fn upload_keys(rustfs: &RustFSContext, bucket: &str, path: &str, keys: &[&str]) {
     for key in keys {
-        let out = run_s3m_with_minio(minio, &[path, &format!("s3/{bucket}/{key}")]);
+        let out = run_s3m_with_rustfs(rustfs, &[path, &format!("s3/{bucket}/{key}")]);
         assert!(out.status.success(), "upload {key}: {:?}", out);
     }
 }
 
 #[tokio::test]
 async fn test_e2e_delete_object() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::create(&minio, "single").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "single").await;
 
     let file = payload_file(b"File to be deleted");
     let path = file.path().to_str().expect("Invalid path");
-    upload_keys(&minio, &bucket.name, path, &["to-delete.txt", "keep.txt"]);
+    upload_keys(&rustfs, &bucket.name, path, &["to-delete.txt", "keep.txt"]);
 
-    let delete_output = run_s3m_with_minio(
-        &minio,
+    let delete_output = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &format!("s3/{}/to-delete.txt", bucket.name)],
     );
     assert!(delete_output.status.success(), "{:?}", delete_output);
@@ -52,11 +53,11 @@ async fn test_e2e_delete_object() {
         String::from_utf8_lossy(&delete_output.stdout),
         "to-delete.txt: deleted\n"
     );
-    assert_eq!(listed_keys(&minio, &bucket.name), vec!["keep.txt"]);
+    assert_eq!(listed_keys(&rustfs, &bucket.name), vec!["keep.txt"]);
 }
 
-fn listed_keys(minio: &MinioContext, bucket: &str) -> Vec<String> {
-    let out = run_s3m_with_minio(minio, &["ls", &format!("s3/{bucket}")]);
+fn listed_keys(rustfs: &RustFSContext, bucket: &str) -> Vec<String> {
+    let out = run_s3m_with_rustfs(rustfs, &["ls", &format!("s3/{bucket}")]);
     assert!(out.status.success(), "ls should succeed");
     let mut keys: Vec<String> = String::from_utf8_lossy(&out.stdout)
         .lines()
@@ -69,15 +70,15 @@ fn listed_keys(minio: &MinioContext, bucket: &str) -> Vec<String> {
 
 #[tokio::test]
 async fn test_e2e_delete_prefix_recursive_is_literal_and_keeps_bucket() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::create(&minio, "prefix").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::create(&rustfs, "prefix").await;
     let bucket = owned.name.as_str();
 
     let file = payload_file(b"x");
     let path = file.path().to_str().expect("path");
 
     upload_keys(
-        &minio,
+        &rustfs,
         bucket,
         path,
         &[
@@ -92,13 +93,13 @@ async fn test_e2e_delete_prefix_recursive_is_literal_and_keeps_bucket() {
         ],
     );
 
-    let out = run_s3m_with_minio(
-        &minio,
+    let out = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &format!("s3/{bucket}/integration/18/"), "--recursive"],
     );
     assert!(out.status.success(), "{:?}", out);
 
-    let remaining = listed_keys(&minio, bucket);
+    let remaining = listed_keys(&rustfs, bucket);
     assert_eq!(
         remaining,
         vec![
@@ -109,14 +110,14 @@ async fn test_e2e_delete_prefix_recursive_is_literal_and_keeps_bucket() {
         ]
     );
     // The bucket must still exist: uploading into it (without recreating it) works.
-    let out = run_s3m_with_minio(&minio, &[path, &format!("s3/{bucket}/after-delete.txt")]);
+    let out = run_s3m_with_rustfs(&rustfs, &[path, &format!("s3/{bucket}/after-delete.txt")]);
     assert!(out.status.success(), "bucket must still exist: {:?}", out);
-    let out = run_s3m_with_minio(&minio, &["rm", &format!("s3/{bucket}/after-delete.txt")]);
+    let out = run_s3m_with_rustfs(&rustfs, &["rm", &format!("s3/{bucket}/after-delete.txt")]);
     assert!(out.status.success(), "{:?}", out);
 
     // Nonexistent prefix is a successful no-op.
-    let out = run_s3m_with_minio(
-        &minio,
+    let out = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &format!("s3/{bucket}/nothing/here/"), "--recursive"],
     );
     assert!(out.status.success(), "{:?}", out);
@@ -124,7 +125,7 @@ async fn test_e2e_delete_prefix_recursive_is_literal_and_keeps_bucket() {
         String::from_utf8_lossy(&out.stdout),
         "No objects found under prefix 'nothing/here/'; nothing deleted.\n"
     );
-    assert_eq!(listed_keys(&minio, bucket).len(), 4);
+    assert_eq!(listed_keys(&rustfs, bucket).len(), 4);
 
     // Empty prefix and prefix + --bucket are rejected without deleting anything.
     for args in [
@@ -136,22 +137,22 @@ async fn test_e2e_delete_prefix_recursive_is_literal_and_keeps_bucket() {
             &format!("s3/{bucket}/integration/19/"),
         ],
     ] {
-        let out = run_s3m_with_minio(&minio, &args);
+        let out = run_s3m_with_rustfs(&rustfs, &args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {:?}", out);
     }
-    assert_eq!(listed_keys(&minio, bucket).len(), 4);
+    assert_eq!(listed_keys(&rustfs, bucket).len(), 4);
 }
 
 #[tokio::test]
 async fn test_e2e_recursive_short_alias_matches_exact_prefix_only() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::create(&minio, "alias").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::create(&rustfs, "alias").await;
     let bucket = owned.name.as_str();
 
     let file = payload_file(b"log line");
     let path = file.path().to_str().expect("path");
     upload_keys(
-        &minio,
+        &rustfs,
         bucket,
         path,
         &[
@@ -163,31 +164,31 @@ async fn test_e2e_recursive_short_alias_matches_exact_prefix_only() {
         ],
     );
 
-    let out = run_s3m_with_minio(&minio, &["rm", "-r", &format!("s3/{bucket}/logs/")]);
+    let out = run_s3m_with_rustfs(&rustfs, &["rm", "-r", &format!("s3/{bucket}/logs/")]);
     assert!(out.status.success(), "{:?}", out);
     assert_eq!(
         String::from_utf8_lossy(&out.stdout),
         "Deleted 3 objects under prefix 'logs/'.\n"
     );
     assert_eq!(
-        listed_keys(&minio, bucket),
+        listed_keys(&rustfs, bucket),
         vec!["logs-old/app.log", "logsx/app.log"]
     );
 }
 
 #[tokio::test]
 async fn test_e2e_multiple_targets_delete_exact_keys_across_buckets() {
-    let minio = MinioContext::get_or_start().await;
-    let first = OwnedBucket::create(&minio, "multi-a").await;
-    let second = OwnedBucket::create(&minio, "multi-b").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let first = OwnedBucket::create(&rustfs, "multi-a").await;
+    let second = OwnedBucket::create(&rustfs, "multi-b").await;
 
     let file = payload_file(b"multi");
     let path = file.path().to_str().expect("path");
-    upload_keys(&minio, &first.name, path, &["a1", "a2", "a-keep"]);
-    upload_keys(&minio, &second.name, path, &["b1", "b-keep"]);
+    upload_keys(&rustfs, &first.name, path, &["a1", "a2", "a-keep"]);
+    upload_keys(&rustfs, &second.name, path, &["b1", "b-keep"]);
 
-    let out = run_s3m_with_minio(
-        &minio,
+    let out = run_s3m_with_rustfs(
+        &rustfs,
         &[
             "rm",
             &format!("s3/{}/a1", first.name),
@@ -197,14 +198,14 @@ async fn test_e2e_multiple_targets_delete_exact_keys_across_buckets() {
     );
     assert!(out.status.success(), "{:?}", out);
 
-    assert_eq!(listed_keys(&minio, &first.name), vec!["a-keep"]);
-    assert_eq!(listed_keys(&minio, &second.name), vec!["b-keep"]);
+    assert_eq!(listed_keys(&rustfs, &first.name), vec!["a-keep"]);
+    assert_eq!(listed_keys(&rustfs, &second.name), vec!["b-keep"]);
 }
 
 /// Abort through the CLI; aborting an upload that does not exist is refused
 /// by the service, so a successful abort proves the upload was live.
-fn abort(minio: &MinioContext, target: &str, flag: &str, upload_id: &str) -> Output {
-    run_s3m_with_minio(minio, &["rm", target, flag, upload_id])
+fn abort(rustfs: &RustFSContext, target: &str, flag: &str, upload_id: &str) -> Output {
+    run_s3m_with_rustfs(rustfs, &["rm", target, flag, upload_id])
 }
 
 fn assert_no_such_upload(output: &Output) {
@@ -218,18 +219,18 @@ fn assert_no_such_upload(output: &Output) {
 
 #[tokio::test]
 async fn test_e2e_abort_multipart_upload_long_and_short_flags() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::create(&minio, "abort").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::create(&rustfs, "abort").await;
     let bucket = owned.name.as_str();
 
     let s3 = S3::new(
         &Credentials::new(
-            minio.access_key(),
-            &SecretString::new(minio.secret_key().to_string().into()),
+            rustfs.access_key(),
+            &SecretString::new(rustfs.secret_key().to_string().into()),
         ),
         &Region::Custom {
             name: String::new(),
-            endpoint: minio.endpoint().to_string(),
+            endpoint: rustfs.endpoint().to_string(),
         },
         Some(bucket.to_string()),
         false,
@@ -247,34 +248,34 @@ async fn test_e2e_abort_multipart_upload_long_and_short_flags() {
     let first_target = format!("s3/{bucket}/big-1.bin");
     let second_target = format!("s3/{bucket}/big-2.bin");
 
-    let out = abort(&minio, &first_target, "--abort", &first);
+    let out = abort(&rustfs, &first_target, "--abort", &first);
     assert!(out.status.success(), "{:?}", out);
     assert!(out.stdout.is_empty(), "{:?}", out);
-    assert_no_such_upload(&abort(&minio, &first_target, "--abort", &first));
+    assert_no_such_upload(&abort(&rustfs, &first_target, "--abort", &first));
 
     // The other upload was untouched until its own abort (short flag).
-    let out = abort(&minio, &second_target, "-a", &second);
+    let out = abort(&rustfs, &second_target, "-a", &second);
     assert!(out.status.success(), "{:?}", out);
-    assert_no_such_upload(&abort(&minio, &second_target, "-a", &second));
+    assert_no_such_upload(&abort(&rustfs, &second_target, "-a", &second));
 }
 
 #[tokio::test]
 async fn test_e2e_bucket_delete_requires_empty_bucket_unless_recursive() {
-    let minio = MinioContext::get_or_start().await;
-    let empty = OwnedBucket::create(&minio, "empty").await;
-    let full = OwnedBucket::create(&minio, "full").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let empty = OwnedBucket::create(&rustfs, "empty").await;
+    let full = OwnedBucket::create(&rustfs, "full").await;
 
-    let out = run_s3m_with_minio(&minio, &["rm", "--bucket", &format!("s3/{}", empty.name)]);
+    let out = run_s3m_with_rustfs(&rustfs, &["rm", "--bucket", &format!("s3/{}", empty.name)]);
     assert!(out.status.success(), "{:?}", out);
-    let gone = run_s3m_with_minio(&minio, &["ls", &format!("s3/{}", empty.name)]);
+    let gone = run_s3m_with_rustfs(&rustfs, &["ls", &format!("s3/{}", empty.name)]);
     assert_eq!(gone.status.code(), Some(1), "{:?}", gone);
     assert!(String::from_utf8_lossy(&gone.stderr).contains("NoSuchBucket"));
 
     let file = payload_file(b"keep me");
     let path = file.path().to_str().expect("path");
-    upload_keys(&minio, &full.name, path, &["a.txt", "nested/b.txt"]);
+    upload_keys(&rustfs, &full.name, path, &["a.txt", "nested/b.txt"]);
 
-    let refused = run_s3m_with_minio(&minio, &["rm", "-b", &format!("s3/{}", full.name)]);
+    let refused = run_s3m_with_rustfs(&rustfs, &["rm", "-b", &format!("s3/{}", full.name)]);
     assert_eq!(refused.status.code(), Some(1), "{:?}", refused);
     assert!(
         String::from_utf8_lossy(&refused.stderr).contains("BucketNotEmpty"),
@@ -282,33 +283,33 @@ async fn test_e2e_bucket_delete_requires_empty_bucket_unless_recursive() {
         refused
     );
     assert_eq!(
-        listed_keys(&minio, &full.name),
+        listed_keys(&rustfs, &full.name),
         vec!["a.txt", "nested/b.txt"]
     );
 
-    let out = run_s3m_with_minio(&minio, &["rm", "-b", "-r", &format!("s3/{}", full.name)]);
+    let out = run_s3m_with_rustfs(&rustfs, &["rm", "-b", "-r", &format!("s3/{}", full.name)]);
     assert!(out.status.success(), "{:?}", out);
-    let gone = run_s3m_with_minio(&minio, &["ls", &format!("s3/{}", full.name)]);
+    let gone = run_s3m_with_rustfs(&rustfs, &["ls", &format!("s3/{}", full.name)]);
     assert_eq!(gone.status.code(), Some(1), "{:?}", gone);
     assert!(String::from_utf8_lossy(&gone.stderr).contains("NoSuchBucket"));
 }
 
 #[tokio::test]
 async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::create(&minio, "key-safety").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::create(&rustfs, "key-safety").await;
     let bucket = owned.name.as_str();
 
     let file = payload_file(b"safety-check");
     let path = file.path().to_str().expect("path");
 
     upload_keys(
-        &minio,
+        &rustfs,
         bucket,
         path,
         &["file.txt", "keep.txt", "nested/a.dat", "nested/b.dat"],
     );
-    assert_eq!(listed_keys(&minio, bucket).len(), 4);
+    assert_eq!(listed_keys(&rustfs, bucket).len(), 4);
 
     // Test rejection across various invocations combining -b with a key
     let target_file = format!("s3/{bucket}/file.txt");
@@ -324,7 +325,7 @@ async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
         &["rm", &target_file, "-b"],
     ];
     for args in attempts {
-        let out = run_s3m_with_minio(&minio, args);
+        let out = run_s3m_with_rustfs(&rustfs, args);
         assert!(
             !out.status.success(),
             "{args:?}: command should fail when -b is combined with a key"
@@ -337,7 +338,7 @@ async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
     }
 
     // Multi-target attempt: bucket root first, key second
-    let multi_out = run_s3m_with_minio(&minio, &["rm", "-b", &target_bucket, &target_file]);
+    let multi_out = run_s3m_with_rustfs(&rustfs, &["rm", "-b", &target_bucket, &target_file]);
     assert!(!multi_out.status.success());
     let multi_stderr = String::from_utf8_lossy(&multi_out.stderr);
     assert!(
@@ -346,7 +347,7 @@ async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
     );
 
     // Critical assertion: ALL objects must still exist (nothing was deleted)
-    let remaining = listed_keys(&minio, bucket);
+    let remaining = listed_keys(&rustfs, bucket);
     assert_eq!(
         remaining,
         vec!["file.txt", "keep.txt", "nested/a.dat", "nested/b.dat"],
@@ -354,7 +355,7 @@ async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
     );
 
     // Critical assertion: bucket must still be intact and functional
-    let check = run_s3m_with_minio(&minio, &["ls", &format!("s3/{bucket}")]);
+    let check = run_s3m_with_rustfs(&rustfs, &["ls", &format!("s3/{bucket}")]);
     assert!(
         check.status.success(),
         "bucket must still exist and be readable"
@@ -366,7 +367,7 @@ async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
 // ---------------------------------------------------------------------------
 
 fn run_against(server: &Server, args: &[&str]) -> Output {
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = Command::new(get_s3m_binary())
         .arg("--config")
         .arg(config.path())

@@ -8,14 +8,14 @@
 //! The test harness auto-detects common Podman socket paths. You can also
 //! point tests at an already-running external S3-compatible service via:
 //! ```bash
-//! export MINIO_ENDPOINT=http://127.0.0.1:9000
-//! export MINIO_ACCESS_KEY=minioadmin
-//! export MINIO_SECRET_KEY=minioadmin
+//! export RUSTFS_ENDPOINT=http://127.0.0.1:9000
+//! export RUSTFS_ACCESS_KEY=rustfsadmin
+//! export RUSTFS_SECRET_KEY=rustfsadmin
 //! cargo test --tests -- --test-threads=1
 //! ```
 //! External services without a disposable ownership boundary cannot run the
 //! COMPLIANCE retention fixtures. Use `just test-integration` for a fresh
-//! disposable service, or unset `MINIO_ENDPOINT` to use managed containers.
+//! disposable service, or unset `RUSTFS_ENDPOINT` to use managed containers.
 //! External owners must set `S3M_DISPOSABLE_OBJECT_LOCK_ENDPOINT` to the exact
 //! endpoint and `S3M_DISPOSABLE_OBJECT_LOCK_CONTAINER_ID` to their owned
 //! container ID, and remove that service on every exit (including failures).
@@ -40,12 +40,8 @@ use testcontainers::{
 };
 
 /// Default `RustFS` credentials for testing
-pub const RUSTFS_ROOT_USER: &str = "minioadmin";
-pub const RUSTFS_ROOT_PASSWORD: &str = "minioadmin";
-
-// Backward-compatibility aliases
-pub const MINIO_ROOT_USER: &str = RUSTFS_ROOT_USER;
-pub const MINIO_ROOT_PASSWORD: &str = RUSTFS_ROOT_PASSWORD;
+pub const RUSTFS_ROOT_USER: &str = "rustfsadmin";
+pub const RUSTFS_ROOT_PASSWORD: &str = "rustfsadmin";
 
 /// `RustFS` test fixture that manages container lifecycle
 pub struct RustFSContainer {
@@ -55,9 +51,6 @@ pub struct RustFSContainer {
     pub access_key: String,
     pub secret_key: String,
 }
-
-// Backward-compatibility alias
-pub type MinioContainer = RustFSContainer;
 
 impl RustFSContainer {
     /// Start a new `RustFS` container
@@ -79,7 +72,7 @@ impl RustFSContainer {
         let container = image
             .start()
             .await
-            .expect(crate::common::minio_runtime::STARTUP_HINT);
+            .expect(crate::common::rustfs_runtime::STARTUP_HINT);
 
         let port = container
             .get_host_port_ipv4(ContainerPort::Tcp(9000))
@@ -168,7 +161,7 @@ impl RustFSContainer {
         let mut attempt = 0;
 
         while attempt < max_attempts {
-            let url = format!("{}/minio/health/live", self.endpoint);
+            let url = format!("{}/health/ready", self.endpoint);
             match reqwest::Client::new().get(&url).send().await {
                 Ok(response) if response.status().is_success() => {
                     return Ok(());

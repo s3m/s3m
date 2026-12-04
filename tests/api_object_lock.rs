@@ -14,7 +14,7 @@
 
 mod common;
 
-use common::{MinioContext, create_test_file_with_content};
+use common::{RustFSContext, create_test_file_with_content};
 use s3m_core::{
     Credentials, ObjectLock, ObjectLockMode, Region, RequestOptions, S3,
     s3::actions::{
@@ -26,24 +26,24 @@ use s3m_core::{
 use secrecy::SecretString;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-fn client(minio: &MinioContext, bucket: &str) -> S3 {
+fn client(rustfs: &RustFSContext, bucket: &str) -> S3 {
     let credentials = Credentials::new(
-        minio.access_key(),
-        &SecretString::new(minio.secret_key().to_string().into()),
+        rustfs.access_key(),
+        &SecretString::new(rustfs.secret_key().to_string().into()),
     );
-    let region = Region::custom("us-east-1", minio.endpoint().to_string());
+    let region = Region::custom("us-east-1", rustfs.endpoint().to_string());
     S3::new(&credentials, &region, Some(bucket.to_string()), false)
 }
 
 #[tokio::test]
 async fn test_object_lock_via_public_api() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system time must be after the Unix epoch")
         .as_nanos();
     let bucket = format!("api-objlock-{}-{unique}", std::process::id());
-    let s3 = client(&minio, &bucket);
+    let s3 = client(&rustfs, &bucket);
 
     // 1. Enable Object Lock at bucket creation (also enables versioning).
     CreateBucket::new("private", true)

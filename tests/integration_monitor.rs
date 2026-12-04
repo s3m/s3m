@@ -141,7 +141,7 @@ fn test_monitor_prometheus_output_default() {
         3,
     );
 
-    let config = create_monitor_config(&server.url(), "minioadmin", "minioadmin", DAILY_RULE);
+    let config = create_monitor_config(&server.url(), "rustfsadmin", "rustfsadmin", DAILY_RULE);
 
     // Default, explicit long and short format flags render identical metrics.
     for args in [
@@ -172,8 +172,8 @@ fn test_monitor_exit_on_check_failure_returns_non_zero_after_printing_metrics() 
 
     let config = create_monitor_config(
         &server.url(),
-        "minioadmin",
-        "minioadmin",
+        "rustfsadmin",
+        "rustfsadmin",
         r"      bucket-a:
         - prefix: backups/daily
           age: 1d",
@@ -213,7 +213,7 @@ fn test_monitor_exit_policy_for_stale_and_undersized_objects() {
     for (entry, metrics) in cases {
         let mut server = Server::new();
         let list = listing(&mut server, "backups/daily", &[entry], 2);
-        let config = create_monitor_config(&server.url(), "minioadmin", "minioadmin", DAILY_RULE);
+        let config = create_monitor_config(&server.url(), "rustfsadmin", "rustfsadmin", DAILY_RULE);
 
         let report = run_s3m_with_config(config.path(), &["monitor", "s3"]);
         assert_eq!(report.status.code(), Some(0), "{entry:?}: {report:?}");
@@ -237,8 +237,8 @@ fn test_monitor_influxdb_output() {
 
     let config = create_monitor_config(
         &server.url(),
-        "minioadmin",
-        "minioadmin",
+        "rustfsadmin",
+        "rustfsadmin",
         r"      bucket-a:
         - prefix: logs/
           suffix: .log
@@ -279,8 +279,8 @@ fn test_monitor_prometheus_reports_check_error_without_failure_flag() {
 
     let config = create_monitor_config(
         &server.url(),
-        "minioadmin",
-        "minioadmin",
+        "rustfsadmin",
+        "rustfsadmin",
         r"      bucket-a:
         - prefix: logs/
           age: 60s",
@@ -303,8 +303,8 @@ fn test_monitor_reports_unsupported_age_as_check_error() {
     // so the rule fails before any listing.
     let config = create_monitor_config(
         &server.url(),
-        "minioadmin",
-        "minioadmin",
+        "rustfsadmin",
+        "rustfsadmin",
         r"      bucket-a:
         - prefix: logs/
           age: 100000000d",
@@ -325,8 +325,8 @@ fn test_monitor_rejects_empty_rule_list() {
     let server = Server::new();
     let config = create_monitor_config(
         &server.url(),
-        "minioadmin",
-        "minioadmin",
+        "rustfsadmin",
+        "rustfsadmin",
         "      bucket-a: []",
     );
 
@@ -341,7 +341,7 @@ fn test_monitor_rejects_empty_rule_list() {
 fn test_monitor_rejects_invalid_invocations_without_requests() {
     let mut server = Server::new();
     let forbidden = forbid_requests(&mut server);
-    let config = create_monitor_config(&server.url(), "minioadmin", "minioadmin", DAILY_RULE);
+    let config = create_monitor_config(&server.url(), "rustfsadmin", "rustfsadmin", DAILY_RULE);
 
     let cases: &[(&[&str], i32, &str)] = &[
         (
@@ -381,8 +381,8 @@ hosts:
   s3:
     endpoint: {}
     region: us-east-1
-    access_key: minioadmin
-    secret_key: minioadmin
+    access_key: rustfsadmin
+    secret_key: rustfsadmin
     buckets:
       bucket-a:
         - prefix: logs/
@@ -481,7 +481,7 @@ fn test_monitor_number_preserves_results_and_two_allows_overlap() {
 
     for (number, barrier) in [("2", 2), ("1", 1)] {
         let (url, state) = spawn_concurrency_probe(barrier);
-        let config = create_monitor_config(&url, "minioadmin", "minioadmin", rules);
+        let config = create_monitor_config(&url, "rustfsadmin", "rustfsadmin", rules);
 
         let output = run_s3m_with_config(
             config.path(),

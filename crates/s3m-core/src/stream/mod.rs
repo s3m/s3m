@@ -1152,8 +1152,8 @@ mod tests {
     fn create_mock_s3(endpoint: String, bucket: Option<&str>) -> S3 {
         S3::new(
             &Credentials::new(
-                "minioadmin",
-                &SecretString::new("minioadmin".to_string().into()),
+                "rustfsadmin",
+                &SecretString::new("rustfsadmin".to_string().into()),
             ),
             &Region::custom("us-east-1", endpoint),
             bucket.map(str::to_string),

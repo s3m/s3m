@@ -28,8 +28,8 @@ use std::fmt::Write as _;
 
 fn test_s3(endpoint: String, bucket: Option<&str>) -> S3 {
     let credentials = Credentials::new(
-        "minioadmin",
-        &SecretString::new("minioadmin".to_string().into()),
+        "rustfsadmin",
+        &SecretString::new("rustfsadmin".to_string().into()),
     );
     let region = Region::custom("us-east-1", endpoint);
 

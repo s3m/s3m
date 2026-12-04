@@ -26,8 +26,8 @@ mod object_lock_preflight;
 
 use common::owned_bucket::OwnedBucket;
 use common::{
-    MinioContext, create_config_file, create_config_file_with_options,
-    create_test_file_with_content, get_s3m_binary, run_s3m_with_minio,
+    RustFSContext, create_config_file, create_config_file_with_options,
+    create_test_file_with_content, get_s3m_binary, run_s3m_with_rustfs,
 };
 use mockito::{Matcher, Server};
 use serde_json::{Value, json};
@@ -39,8 +39,8 @@ use std::process::{Command, Output, Stdio};
 const FUTURE_DATE: &str = "2031-01-01T00:00:00Z";
 
 /// Run `s3m` against the test S3 service, feeding `stdin` (for `--pipe` uploads).
-fn run_with_stdin(minio: &MinioContext, args: &[&str], stdin: &[u8]) -> Output {
-    let cfg = create_config_file(minio.endpoint(), minio.access_key(), minio.secret_key());
+fn run_with_stdin(rustfs: &RustFSContext, args: &[&str], stdin: &[u8]) -> Output {
+    let cfg = create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     let cfg_path = cfg.path().to_str().expect("config path");
     let mut child = Command::new(get_s3m_binary())
         .args(["--config", cfg_path])
@@ -62,8 +62,8 @@ fn run_with_stdin(minio: &MinioContext, args: &[&str], stdin: &[u8]) -> Output {
 }
 
 /// Create a fresh Object-Lock-enabled bucket.
-fn make_lock_bucket(minio: &MinioContext, bucket: &str) {
-    let cb = run_s3m_with_minio(minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+fn make_lock_bucket(rustfs: &RustFSContext, bucket: &str) {
+    let cb = run_s3m_with_rustfs(rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -82,12 +82,12 @@ fn version_id_from(stdout: &[u8]) -> String {
 
 #[tokio::test]
 async fn test_e2e_object_lock_upload_succeeds() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-bucket");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-bucket");
     let bucket = owned.name.as_str();
 
     // Create an Object-Lock-enabled bucket.
-    let cb = run_s3m_with_minio(&minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let cb_err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -100,8 +100,8 @@ async fn test_e2e_object_lock_upload_succeeds() {
     let file_path = file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/locked.dat", bucket);
 
-    let out = run_s3m_with_minio(
-        &minio,
+    let out = run_s3m_with_rustfs(
+        &rustfs,
         &[
             file_path,
             &s3_uri,
@@ -117,11 +117,11 @@ async fn test_e2e_object_lock_upload_succeeds() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    let lock = read_object_lock(&minio, &s3_uri);
+    let lock = read_object_lock(&rustfs, &s3_uri);
     assert_retention(&lock, "GOVERNANCE");
 
     // The object should be retrievable.
-    let head = run_s3m_with_minio(&minio, &["get", "-m", &s3_uri]);
+    let head = run_s3m_with_rustfs(&rustfs, &["get", "-m", &s3_uri]);
     assert!(
         head.status.success(),
         "metadata get should succeed: {}",
@@ -131,19 +131,19 @@ async fn test_e2e_object_lock_upload_succeeds() {
 
 #[tokio::test]
 async fn test_e2e_object_lock_on_plain_bucket_fails() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-plain-bucket");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-plain-bucket");
     let bucket = owned.name.as_str();
 
     // Plain bucket (no Object Lock).
-    minio.create_bucket(bucket).await.expect("Bucket creation");
+    rustfs.create_bucket(bucket).await.expect("Bucket creation");
 
     let file = create_test_file_with_content(1024, "PLAIN_");
     let file_path = file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/should-fail.dat", bucket);
 
-    let out = run_s3m_with_minio(
-        &minio,
+    let out = run_s3m_with_rustfs(
+        &rustfs,
         &[
             file_path,
             &s3_uri,
@@ -171,11 +171,11 @@ async fn test_e2e_object_lock_on_plain_bucket_fails() {
 
 #[tokio::test]
 async fn test_e2e_object_lock_bucket_default_retention() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-default");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-default");
     let bucket = owned.name.as_str();
 
-    let cb = run_s3m_with_minio(&minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let cb_err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -184,8 +184,8 @@ async fn test_e2e_object_lock_bucket_default_retention() {
     );
 
     // Set a bucket default retention (GOVERNANCE so it stays bypassable).
-    let set = run_s3m_with_minio(
-        &minio,
+    let set = run_s3m_with_rustfs(
+        &rustfs,
         &[
             "object-lock",
             "set",
@@ -208,7 +208,7 @@ async fn test_e2e_object_lock_bucket_default_retention() {
     );
 
     // Read it back (Put/GetObjectLockConfiguration round-trip).
-    let get = run_s3m_with_minio(&minio, &["object-lock", "get", &format!("s3/{}", bucket)]);
+    let get = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &format!("s3/{}", bucket)]);
     assert!(get.status.success(), "get bucket config should succeed");
     assert_eq!(
         String::from_utf8_lossy(&get.stdout),
@@ -219,13 +219,13 @@ async fn test_e2e_object_lock_bucket_default_retention() {
         "enabled": true,
         "default_retention": {"mode": "GOVERNANCE", "days": 1, "years": null},
     });
-    assert_eq!(bucket_lock_json(&minio, bucket), expected);
+    assert_eq!(bucket_lock_json(&rustfs, bucket), expected);
 
     // A zero period is not a retention period (the S3 contract requires a
     // positive integer): the service refuses it and the stored rule is unchanged.
     for unit in ["--days", "--years"] {
-        let zero = run_s3m_with_minio(
-            &minio,
+        let zero = run_s3m_with_rustfs(
+            &rustfs,
             &[
                 "object-lock",
                 "set",
@@ -242,25 +242,25 @@ async fn test_e2e_object_lock_bucket_default_retention() {
             "{unit} 0: {:?}",
             zero
         );
-        assert_eq!(bucket_lock_json(&minio, bucket), expected);
+        assert_eq!(bucket_lock_json(&rustfs, bucket), expected);
     }
 }
 
-fn bucket_lock_json(minio: &MinioContext, bucket: &str) -> Value {
-    let out = run_s3m_with_minio(
-        minio,
+fn bucket_lock_json(rustfs: &RustFSContext, bucket: &str) -> Value {
+    let out = run_s3m_with_rustfs(
+        rustfs,
         &["object-lock", "get", &format!("s3/{bucket}"), "--json"],
     );
     assert!(out.status.success(), "{:?}", out);
     serde_json::from_slice(&out.stdout).unwrap()
 }
 
-fn object_lock_json(minio: &MinioContext, uri: &str, version_id: Option<&str>) -> Value {
+fn object_lock_json(rustfs: &RustFSContext, uri: &str, version_id: Option<&str>) -> Value {
     let mut args = vec!["object-lock", "get", uri, "--json"];
     if let Some(version_id) = version_id {
         args.extend(["--version-id", version_id]);
     }
-    let out = run_s3m_with_minio(minio, &args);
+    let out = run_s3m_with_rustfs(rustfs, &args);
     assert!(out.status.success(), "{:?}", out);
     serde_json::from_slice(&out.stdout).unwrap()
 }
@@ -287,11 +287,11 @@ fn instant(date: &str) -> jiff::Timestamp {
 
 #[tokio::test]
 async fn test_e2e_object_lock_per_object_retention() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-retention");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-retention");
     let bucket = owned.name.as_str();
 
-    let cb = run_s3m_with_minio(&minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let cb_err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -304,14 +304,14 @@ async fn test_e2e_object_lock_per_object_retention() {
     let file_path = file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/retained.dat", bucket);
     assert!(
-        run_s3m_with_minio(&minio, &[file_path, &s3_uri])
+        run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri])
             .status
             .success(),
         "upload should succeed"
     );
 
     // Before setting, get reports no retention (and the command must not error).
-    let before = run_s3m_with_minio(&minio, &["object-lock", "get", &s3_uri]);
+    let before = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &s3_uri]);
     assert!(
         before.status.success(),
         "get with no retention should succeed: {}",
@@ -323,8 +323,8 @@ async fn test_e2e_object_lock_per_object_retention() {
     );
 
     // An offset date is normalized to the same UTC instant before it is sent.
-    let set = run_s3m_with_minio(
-        &minio,
+    let set = run_s3m_with_rustfs(
+        &rustfs,
         &[
             "object-lock",
             "set",
@@ -345,7 +345,7 @@ async fn test_e2e_object_lock_per_object_retention() {
         format!("retention set: mode=GOVERNANCE until={FUTURE_DATE}\n")
     );
 
-    let after = object_lock_json(&minio, &s3_uri, None);
+    let after = object_lock_json(&rustfs, &s3_uri, None);
     assert_eq!(*field(&after, "/retention/mode"), "GOVERNANCE");
     assert_eq!(retain_until(&after), instant(FUTURE_DATE));
     assert_eq!(*field(&after, "/legal_hold"), "OFF");
@@ -353,11 +353,11 @@ async fn test_e2e_object_lock_per_object_retention() {
 
 #[tokio::test]
 async fn test_e2e_object_lock_version_delete_enforced() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-enforce");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-enforce");
     let bucket = owned.name.as_str();
 
-    let cb = run_s3m_with_minio(&minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let cb_err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -369,8 +369,8 @@ async fn test_e2e_object_lock_version_delete_enforced() {
     let file = create_test_file_with_content(1024, "ENFORCE_");
     let file_path = file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/locked.dat", bucket);
-    let upload = run_s3m_with_minio(
-        &minio,
+    let upload = run_s3m_with_rustfs(
+        &rustfs,
         &[
             file_path,
             &s3_uri,
@@ -384,7 +384,7 @@ async fn test_e2e_object_lock_version_delete_enforced() {
     let vid = version_id_from(&upload.stdout);
 
     // Deleting that version WITHOUT bypass must be refused by Object Lock.
-    let denied = run_s3m_with_minio(&minio, &["rm", &s3_uri, "--version-id", &vid]);
+    let denied = run_s3m_with_rustfs(&rustfs, &["rm", &s3_uri, "--version-id", &vid]);
     assert!(
         !denied.status.success(),
         "deleting a GOVERNANCE-locked version without bypass must fail"
@@ -400,8 +400,8 @@ async fn test_e2e_object_lock_version_delete_enforced() {
     );
 
     // WITH --bypass-governance it succeeds.
-    let ok = run_s3m_with_minio(
-        &minio,
+    let ok = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &s3_uri, "--version-id", &vid, "--bypass-governance"],
     );
     assert!(
@@ -413,12 +413,12 @@ async fn test_e2e_object_lock_version_delete_enforced() {
 
 #[tokio::test]
 async fn test_e2e_delete_marker_reporting() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-marker");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-marker");
     let bucket = owned.name.as_str();
 
     // cb --object-lock enables versioning, so a keyed delete inserts a marker.
-    let cb = run_s3m_with_minio(&minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let cb_err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -430,14 +430,14 @@ async fn test_e2e_delete_marker_reporting() {
     let file_path = file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/plain.dat", bucket);
     assert!(
-        run_s3m_with_minio(&minio, &[file_path, &s3_uri])
+        run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri])
             .status
             .success(),
         "upload should succeed"
     );
 
     // A keyed delete on a versioned bucket reports that a delete marker was made.
-    let rm = run_s3m_with_minio(&minio, &["rm", &s3_uri]);
+    let rm = run_s3m_with_rustfs(&rustfs, &["rm", &s3_uri]);
     assert!(rm.status.success(), "rm should succeed (delete marker)");
     assert!(
         String::from_utf8_lossy(&rm.stdout).contains("delete marker created"),
@@ -448,11 +448,11 @@ async fn test_e2e_delete_marker_reporting() {
 
 #[tokio::test]
 async fn test_e2e_object_lock_per_object_legal_hold() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-legalhold");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-legalhold");
     let bucket = owned.name.as_str();
 
-    let cb = run_s3m_with_minio(&minio, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
     let cb_err = String::from_utf8_lossy(&cb.stderr);
     assert!(
         cb.status.success(),
@@ -464,15 +464,15 @@ async fn test_e2e_object_lock_per_object_legal_hold() {
     let file_path = file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/held.dat", bucket);
     assert!(
-        run_s3m_with_minio(&minio, &[file_path, &s3_uri])
+        run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri])
             .status
             .success(),
         "upload should succeed"
     );
 
     // Turn the legal hold ON, then read it back.
-    let on = run_s3m_with_minio(
-        &minio,
+    let on = run_s3m_with_rustfs(
+        &rustfs,
         &["object-lock", "set", &s3_uri, "--legal-hold", "on"],
     );
     assert!(
@@ -481,7 +481,7 @@ async fn test_e2e_object_lock_per_object_legal_hold() {
         String::from_utf8_lossy(&on.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&on.stdout), "legal hold: ON\n");
-    let get_on = run_s3m_with_minio(&minio, &["object-lock", "get", &s3_uri]);
+    let get_on = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &s3_uri]);
     assert!(
         get_on.status.success(),
         "get legal hold should succeed: {}",
@@ -493,39 +493,39 @@ async fn test_e2e_object_lock_per_object_legal_hold() {
     );
 
     // Turn it OFF again (otherwise the object can't be deleted).
-    let off = run_s3m_with_minio(
-        &minio,
+    let off = run_s3m_with_rustfs(
+        &rustfs,
         &["object-lock", "set", &s3_uri, "--legal-hold", "off"],
     );
     assert!(off.status.success(), "legal-hold off should succeed");
     assert_eq!(String::from_utf8_lossy(&off.stdout), "legal hold: OFF\n");
     assert_eq!(
-        object_lock_json(&minio, &s3_uri, None),
+        object_lock_json(&rustfs, &s3_uri, None),
         json!({"kind": "object-lock", "key": "held.dat", "retention": null, "legal_hold": "OFF"})
     );
 }
 
 #[tokio::test]
 async fn test_e2e_object_lock_version_scoped_retention_and_legal_hold() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "versions");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "versions");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     // Distinct bytes per version, so each upload creates a new version.
     let first_file = create_test_file_with_content(512, &format!("V1_{}_", bucket));
     let second_file = create_test_file_with_content(512, &format!("V2_{}_", bucket));
     let uri = format!("s3/{}/doc.dat", bucket);
-    let first = run_s3m_with_minio(&minio, &[first_file.path().to_str().unwrap(), &uri]);
+    let first = run_s3m_with_rustfs(&rustfs, &[first_file.path().to_str().unwrap(), &uri]);
     assert!(first.status.success(), "{:?}", first);
     let older = version_id_from(&first.stdout);
-    let second = run_s3m_with_minio(&minio, &[second_file.path().to_str().unwrap(), &uri]);
+    let second = run_s3m_with_rustfs(&rustfs, &[second_file.path().to_str().unwrap(), &uri]);
     assert!(second.status.success(), "{:?}", second);
     let latest = version_id_from(&second.stdout);
     assert_ne!(older, latest);
 
-    let set = run_s3m_with_minio(
-        &minio,
+    let set = run_s3m_with_rustfs(
+        &rustfs,
         &[
             "object-lock",
             "set",
@@ -543,24 +543,24 @@ async fn test_e2e_object_lock_version_scoped_retention_and_legal_hold() {
     assert!(set.status.success(), "{:?}", set);
 
     // Only the addressed (older) version carries the retention and the hold.
-    let older_lock = object_lock_json(&minio, &uri, Some(&older));
+    let older_lock = object_lock_json(&rustfs, &uri, Some(&older));
     assert_eq!(*field(&older_lock, "/retention/mode"), "GOVERNANCE");
     assert_eq!(retain_until(&older_lock), instant(FUTURE_DATE));
     assert_eq!(*field(&older_lock, "/legal_hold"), "ON");
     let unlocked =
         json!({"kind": "object-lock", "key": "doc.dat", "retention": null, "legal_hold": "OFF"});
-    assert_eq!(object_lock_json(&minio, &uri, Some(&latest)), unlocked);
-    assert_eq!(object_lock_json(&minio, &uri, None), unlocked);
+    assert_eq!(object_lock_json(&rustfs, &uri, Some(&latest)), unlocked);
+    assert_eq!(object_lock_json(&rustfs, &uri, None), unlocked);
 
     // The latest version is deletable; the held older version is not until
     // its hold is released for that version id.
-    let held = run_s3m_with_minio(
-        &minio,
+    let held = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &uri, "--version-id", &older, "--bypass-governance"],
     );
     assert_eq!(held.status.code(), Some(1), "{:?}", held);
-    let release = run_s3m_with_minio(
-        &minio,
+    let release = run_s3m_with_rustfs(
+        &rustfs,
         &[
             "object-lock",
             "set",
@@ -573,11 +573,14 @@ async fn test_e2e_object_lock_version_scoped_retention_and_legal_hold() {
     );
     assert!(release.status.success(), "{:?}", release);
     assert_eq!(
-        *field(&object_lock_json(&minio, &uri, Some(&older)), "/legal_hold"),
+        *field(
+            &object_lock_json(&rustfs, &uri, Some(&older)),
+            "/legal_hold"
+        ),
         "OFF"
     );
-    let removed = run_s3m_with_minio(
-        &minio,
+    let removed = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &uri, "--version-id", &older, "--bypass-governance"],
     );
     assert!(removed.status.success(), "{:?}", removed);
@@ -593,78 +596,52 @@ async fn test_e2e_object_lock_version_scoped_retention_and_legal_hold() {
 
 #[tokio::test]
 async fn test_e2e_upload_lock_modes() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::retained(&minio, "e2e-objlock-modes");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::retained(&rustfs, "e2e-objlock-modes");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     let file = create_test_file_with_content(512, "MODES_");
     let path = file.path().to_str().expect("path");
 
-    // GOVERNANCE retention.
-    let gov = format!("s3/{}/gov.dat", bucket);
-    assert!(
-        run_s3m_with_minio(
-            &minio,
+    let gov = format!("s3/{bucket}/gov.dat");
+    let comp = format!("s3/{bucket}/comp.dat");
+    for (uri, mode) in [(&gov, "GOVERNANCE"), (&comp, "COMPLIANCE")] {
+        let upload = run_s3m_with_rustfs(
+            &rustfs,
             &[
                 path,
-                &gov,
+                uri,
                 "--object-lock-mode",
-                "GOVERNANCE",
+                mode,
                 "--retain-until",
-                FUTURE_DATE
-            ]
-        )
-        .status
-        .success(),
-        "GOVERNANCE upload should succeed"
-    );
-    assert!(
-        String::from_utf8_lossy(&run_s3m_with_minio(&minio, &["object-lock", "get", &gov]).stdout)
-            .contains("GOVERNANCE")
-    );
-
-    // COMPLIANCE retention.
-    let comp = format!("s3/{}/comp.dat", bucket);
-    assert!(
-        run_s3m_with_minio(
-            &minio,
-            &[
-                path,
-                &comp,
-                "--object-lock-mode",
-                "COMPLIANCE",
-                "--retain-until",
-                FUTURE_DATE
-            ]
-        )
-        .status
-        .success(),
-        "COMPLIANCE upload should succeed"
-    );
-    assert!(
-        String::from_utf8_lossy(&run_s3m_with_minio(&minio, &["object-lock", "get", &comp]).stdout)
-            .contains("COMPLIANCE")
-    );
+                FUTURE_DATE,
+            ],
+        );
+        assert!(upload.status.success(), "{mode} upload failed: {upload:?}");
+        let lock = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", uri]);
+        assert!(String::from_utf8_lossy(&lock.stdout).contains(mode));
+    }
 
     // Legal hold only (no retention).
     let hold = format!("s3/{}/hold.dat", bucket);
     assert!(
-        run_s3m_with_minio(&minio, &[path, &hold, "--legal-hold"])
+        run_s3m_with_rustfs(&rustfs, &[path, &hold, "--legal-hold"])
             .status
             .success(),
         "legal-hold-only upload should succeed"
     );
-    let hold_out =
-        String::from_utf8_lossy(&run_s3m_with_minio(&minio, &["object-lock", "get", &hold]).stdout)
-            .to_string();
+    let hold_out = String::from_utf8_lossy(
+        &run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &hold]).stdout,
+    )
+    .to_string();
     assert!(hold_out.contains("Legal hold: ON"), "got: {hold_out}");
 
     // Retention + legal hold together.
     let both = format!("s3/{}/both.dat", bucket);
     assert!(
-        run_s3m_with_minio(
-            &minio,
+        run_s3m_with_rustfs(
+            &rustfs,
             &[
                 path,
                 &both,
@@ -679,9 +656,10 @@ async fn test_e2e_upload_lock_modes() {
         .success(),
         "retention+legal-hold upload should succeed"
     );
-    let both_out =
-        String::from_utf8_lossy(&run_s3m_with_minio(&minio, &["object-lock", "get", &both]).stdout)
-            .to_string();
+    let both_out = String::from_utf8_lossy(
+        &run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &both]).stdout,
+    )
+    .to_string();
     assert!(
         both_out.contains("GOVERNANCE") && both_out.contains("Legal hold: ON"),
         "got: {both_out}"
@@ -692,13 +670,13 @@ async fn test_e2e_upload_lock_modes() {
         (&comp, "COMPLIANCE"),
         (&both, "GOVERNANCE"),
     ] {
-        let lock = read_object_lock(&minio, uri);
+        let lock = read_object_lock(&rustfs, uri);
         assert_retention(&lock, mode);
     }
     // Turn the legal holds off so the bucket can be torn down cleanly.
     for key in [&hold, &both] {
         assert!(
-            run_s3m_with_minio(&minio, &["object-lock", "set", key, "--legal-hold", "off"])
+            run_s3m_with_rustfs(&rustfs, &["object-lock", "set", key, "--legal-hold", "off"])
                 .status
                 .success()
         );
@@ -707,15 +685,15 @@ async fn test_e2e_upload_lock_modes() {
 
 #[tokio::test]
 async fn test_e2e_upload_lock_via_pipe() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-pipe");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-pipe");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     // Streaming (--pipe) upload must carry retention through the stream engine.
     let uri = format!("s3/{}/piped.dat", bucket);
     let out = run_with_stdin(
-        &minio,
+        &rustfs,
         &[
             "--pipe",
             &uri,
@@ -731,26 +709,26 @@ async fn test_e2e_upload_lock_via_pipe() {
         "piped lock upload should succeed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    let got = run_s3m_with_minio(&minio, &["object-lock", "get", &uri]);
+    let got = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &uri]);
     assert!(
         String::from_utf8_lossy(&got.stdout).contains("GOVERNANCE"),
         "piped upload should carry retention, got: {}",
         String::from_utf8_lossy(&got.stdout)
     );
-    let lock = read_object_lock(&minio, &uri);
+    let lock = read_object_lock(&rustfs, &uri);
     assert_retention(&lock, "GOVERNANCE");
 }
 
 #[tokio::test]
 async fn test_e2e_upload_lock_on_plain_bucket_via_pipe_fails() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-pipe-plain");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-pipe-plain");
     let bucket = owned.name.as_str();
-    minio.create_bucket(bucket).await.expect("plain bucket");
+    rustfs.create_bucket(bucket).await.expect("plain bucket");
 
     let uri = format!("s3/{}/nope.dat", bucket);
     let out = run_with_stdin(
-        &minio,
+        &rustfs,
         &[
             "--pipe",
             &uri,
@@ -773,16 +751,16 @@ async fn test_e2e_upload_lock_on_plain_bucket_via_pipe_fails() {
 
 #[tokio::test]
 async fn test_e2e_compliance_version_delete_cannot_be_bypassed() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::retained(&minio, "e2e-objlock-compliance");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::retained(&rustfs, "e2e-objlock-compliance");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     let file = create_test_file_with_content(1024, "COMPLIANCE_");
     let path = file.path().to_str().expect("path");
     let uri = format!("s3/{}/sealed.dat", bucket);
-    let upload = run_s3m_with_minio(
-        &minio,
+    let upload = run_s3m_with_rustfs(
+        &rustfs,
         &[
             path,
             &uri,
@@ -797,15 +775,15 @@ async fn test_e2e_compliance_version_delete_cannot_be_bypassed() {
 
     // Without bypass: refused.
     assert!(
-        !run_s3m_with_minio(&minio, &["rm", &uri, "--version-id", &vid])
+        !run_s3m_with_rustfs(&rustfs, &["rm", &uri, "--version-id", &vid])
             .status
             .success(),
         "COMPLIANCE version delete must be refused"
     );
 
     // Even WITH --bypass-governance: still refused (COMPLIANCE cannot be bypassed).
-    let bypass = run_s3m_with_minio(
-        &minio,
+    let bypass = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", &uri, "--version-id", &vid, "--bypass-governance"],
     );
     assert!(
@@ -819,8 +797,8 @@ async fn test_e2e_compliance_version_delete_cannot_be_bypassed() {
         ("COMPLIANCE", "2030-01-01T00:00:00Z"),
         ("GOVERNANCE", FUTURE_DATE),
     ] {
-        let shorten = run_s3m_with_minio(
-            &minio,
+        let shorten = run_s3m_with_rustfs(
+            &rustfs,
             &[
                 "object-lock",
                 "set",
@@ -835,7 +813,7 @@ async fn test_e2e_compliance_version_delete_cannot_be_bypassed() {
             ],
         );
         assert_eq!(shorten.status.code(), Some(1), "{mode}: {:?}", shorten);
-        let lock = object_lock_json(&minio, &uri, Some(&vid));
+        let lock = object_lock_json(&rustfs, &uri, Some(&vid));
         assert_eq!(*field(&lock, "/retention/mode"), "COMPLIANCE");
         assert_eq!(retain_until(&lock), instant(FUTURE_DATE));
     }
@@ -843,24 +821,24 @@ async fn test_e2e_compliance_version_delete_cannot_be_bypassed() {
 
 #[tokio::test]
 async fn test_e2e_legal_hold_blocks_version_delete() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-hold-delete");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-hold-delete");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     // Upload with a legal hold, no retention.
     let file = create_test_file_with_content(1024, "HOLD_DEL_");
     let path = file.path().to_str().expect("path");
     let uri = format!("s3/{}/held.dat", bucket);
-    let upload = run_s3m_with_minio(&minio, &[path, &uri, "--legal-hold"]);
+    let upload = run_s3m_with_rustfs(&rustfs, &[path, &uri, "--legal-hold"]);
     assert!(upload.status.success(), "legal-hold upload should succeed");
     let vid = version_id_from(&upload.stdout);
 
     // Legal hold blocks version delete; --bypass-governance does NOT help (it is
     // for GOVERNANCE retention, not legal holds).
     assert!(
-        !run_s3m_with_minio(
-            &minio,
+        !run_s3m_with_rustfs(
+            &rustfs,
             &["rm", &uri, "--version-id", &vid, "--bypass-governance"]
         )
         .status
@@ -870,13 +848,16 @@ async fn test_e2e_legal_hold_blocks_version_delete() {
 
     // Release the hold, then the version can be deleted.
     assert!(
-        run_s3m_with_minio(&minio, &["object-lock", "set", &uri, "--legal-hold", "off"])
-            .status
-            .success(),
+        run_s3m_with_rustfs(
+            &rustfs,
+            &["object-lock", "set", &uri, "--legal-hold", "off"]
+        )
+        .status
+        .success(),
         "releasing legal hold should succeed"
     );
     assert!(
-        run_s3m_with_minio(&minio, &["rm", &uri, "--version-id", &vid])
+        run_s3m_with_rustfs(&rustfs, &["rm", &uri, "--version-id", &vid])
             .status
             .success(),
         "version delete should succeed once the legal hold is off"
@@ -885,17 +866,17 @@ async fn test_e2e_legal_hold_blocks_version_delete() {
 
 #[tokio::test]
 async fn test_e2e_governance_shorten_requires_bypass() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-shorten");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-shorten");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     let file = create_test_file_with_content(1024, "SHORTEN_");
     let path = file.path().to_str().expect("path");
     let uri = format!("s3/{}/obj.dat", bucket);
     assert!(
-        run_s3m_with_minio(
-            &minio,
+        run_s3m_with_rustfs(
+            &rustfs,
             &[
                 path,
                 &uri,
@@ -913,8 +894,8 @@ async fn test_e2e_governance_shorten_requires_bypass() {
     // Shortening retention (earlier date) without bypass is refused.
     let earlier = "2030-01-01T00:00:00Z";
     assert!(
-        !run_s3m_with_minio(
-            &minio,
+        !run_s3m_with_rustfs(
+            &rustfs,
             &[
                 "object-lock",
                 "set",
@@ -931,14 +912,14 @@ async fn test_e2e_governance_shorten_requires_bypass() {
     );
 
     assert_eq!(
-        retain_until(&object_lock_json(&minio, &uri, None)),
+        retain_until(&object_lock_json(&rustfs, &uri, None)),
         instant(FUTURE_DATE)
     );
 
     // With --bypass-governance it is allowed.
     assert!(
-        run_s3m_with_minio(
-            &minio,
+        run_s3m_with_rustfs(
+            &rustfs,
             &[
                 "object-lock",
                 "set",
@@ -954,30 +935,30 @@ async fn test_e2e_governance_shorten_requires_bypass() {
         .success(),
         "shortening with --bypass-governance should succeed"
     );
-    let lock = object_lock_json(&minio, &uri, None);
+    let lock = object_lock_json(&rustfs, &uri, None);
     assert_eq!(*field(&lock, "/retention/mode"), "GOVERNANCE");
     assert_eq!(retain_until(&lock), instant(earlier));
 }
 
 #[tokio::test]
 async fn test_e2e_recursive_delete_blocked_by_lock() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-recursive");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-recursive");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     let file = create_test_file_with_content(1024, "RECURSE_");
     let path = file.path().to_str().expect("path");
     let free_uri = format!("s3/{}/free.dat", bucket);
     assert!(
-        run_s3m_with_minio(&minio, &[path, &free_uri])
+        run_s3m_with_rustfs(&rustfs, &[path, &free_uri])
             .status
             .success()
     );
     let uri = format!("s3/{}/locked.dat", bucket);
     assert!(
-        run_s3m_with_minio(
-            &minio,
+        run_s3m_with_rustfs(
+            &rustfs,
             &[
                 path,
                 &uri,
@@ -993,8 +974,8 @@ async fn test_e2e_recursive_delete_blocked_by_lock() {
     );
 
     // The locked version keeps the bucket from being emptied/deleted.
-    let rm = run_s3m_with_minio(
-        &minio,
+    let rm = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", "-b", "--recursive", &format!("s3/{}", bucket)],
     );
     assert!(
@@ -1003,7 +984,7 @@ async fn test_e2e_recursive_delete_blocked_by_lock() {
     );
     // Partial failure: the unlocked object is gone, exactly the locked object
     // survives, and the bucket itself is kept.
-    let listing = run_s3m_with_minio(&minio, &["ls", &format!("s3/{}", bucket), "--json"]);
+    let listing = run_s3m_with_rustfs(&rustfs, &["ls", &format!("s3/{}", bucket), "--json"]);
     assert!(listing.status.success(), "{:?}", listing);
     let listing: Value = serde_json::from_slice(&listing.stdout).unwrap();
     let keys: Vec<&str> = field(&listing, "/objects")
@@ -1016,8 +997,8 @@ async fn test_e2e_recursive_delete_blocked_by_lock() {
 
     // With --bypass-governance the recursive delete purges the locked versions
     // and removes the bucket.
-    let bypass = run_s3m_with_minio(
-        &minio,
+    let bypass = run_s3m_with_rustfs(
+        &rustfs,
         &[
             "rm",
             "-b",
@@ -1035,25 +1016,25 @@ async fn test_e2e_recursive_delete_blocked_by_lock() {
 
 #[tokio::test]
 async fn test_e2e_recursive_delete_versioned_unlocked() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-recursive-versioned");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-recursive-versioned");
     let bucket = owned.name.as_str();
     // Object Lock enables versioning, but we upload WITHOUT retention.
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     let file = create_test_file_with_content(512, "VERS_");
     let path = file.path().to_str().expect("path");
     let uri = format!("s3/{}/v.dat", bucket);
 
     // Create multiple versions + a delete marker, none of them locked.
-    assert!(run_s3m_with_minio(&minio, &[path, &uri]).status.success());
-    assert!(run_s3m_with_minio(&minio, &[path, &uri]).status.success());
-    assert!(run_s3m_with_minio(&minio, &["rm", &uri]).status.success());
+    assert!(run_s3m_with_rustfs(&rustfs, &[path, &uri]).status.success());
+    assert!(run_s3m_with_rustfs(&rustfs, &[path, &uri]).status.success());
+    assert!(run_s3m_with_rustfs(&rustfs, &["rm", &uri]).status.success());
 
     // Recursive delete must purge all versions + the delete marker (no bypass
     // needed, since nothing is retained) and remove the bucket.
-    let rm = run_s3m_with_minio(
-        &minio,
+    let rm = run_s3m_with_rustfs(
+        &rustfs,
         &["rm", "-b", "--recursive", &format!("s3/{}", bucket)],
     );
     assert!(
@@ -1069,13 +1050,13 @@ async fn test_e2e_recursive_delete_versioned_unlocked() {
 
 #[tokio::test]
 async fn test_e2e_bucket_config_states() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     // Lock-enabled bucket with no default rule yet.
-    let owned_locked = OwnedBucket::new(&minio, "e2e-cfg-locked");
+    let owned_locked = OwnedBucket::new(&rustfs, "e2e-cfg-locked");
     let locked = owned_locked.name.as_str();
-    make_lock_bucket(&minio, locked);
-    let no_rule = run_s3m_with_minio(&minio, &["object-lock", "get", &format!("s3/{}", locked)]);
+    make_lock_bucket(&rustfs, locked);
+    let no_rule = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &format!("s3/{}", locked)]);
     assert!(no_rule.status.success());
     assert!(
         String::from_utf8_lossy(&no_rule.stdout).contains("Enabled"),
@@ -1084,8 +1065,8 @@ async fn test_e2e_bucket_config_states() {
 
     // Set a default retention in years and read it back.
     assert!(
-        run_s3m_with_minio(
-            &minio,
+        run_s3m_with_rustfs(
+            &rustfs,
             &[
                 "object-lock",
                 "set",
@@ -1099,13 +1080,13 @@ async fn test_e2e_bucket_config_states() {
         .status
         .success()
     );
-    let years = run_s3m_with_minio(&minio, &["object-lock", "get", &format!("s3/{}", locked)]);
+    let years = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &format!("s3/{}", locked)]);
     assert_eq!(
         String::from_utf8_lossy(&years.stdout),
         "Object Lock: Enabled\nDefault retention:\n  mode: COMPLIANCE\n  years: 2\n"
     );
     assert_eq!(
-        bucket_lock_json(&minio, locked),
+        bucket_lock_json(&rustfs, locked),
         json!({
             "kind": "object-lock",
             "enabled": true,
@@ -1114,10 +1095,10 @@ async fn test_e2e_bucket_config_states() {
     );
 
     // Plain (non-lock) bucket reports "not enabled" and the command still succeeds.
-    let owned_plain = OwnedBucket::new(&minio, "e2e-cfg-plain");
+    let owned_plain = OwnedBucket::new(&rustfs, "e2e-cfg-plain");
     let plain = owned_plain.name.as_str();
-    minio.create_bucket(plain).await.expect("plain bucket");
-    let plain_cfg = run_s3m_with_minio(&minio, &["object-lock", "get", &format!("s3/{}", plain)]);
+    rustfs.create_bucket(plain).await.expect("plain bucket");
+    let plain_cfg = run_s3m_with_rustfs(&rustfs, &["object-lock", "get", &format!("s3/{}", plain)]);
     assert!(
         plain_cfg.status.success(),
         "get on a plain bucket should not error"
@@ -1127,7 +1108,7 @@ async fn test_e2e_bucket_config_states() {
         "Object Lock: not enabled on this bucket\n"
     );
     assert_eq!(
-        bucket_lock_json(&minio, plain),
+        bucket_lock_json(&rustfs, plain),
         json!({"kind": "object-lock", "enabled": false})
     );
 
@@ -1135,7 +1116,7 @@ async fn test_e2e_bucket_config_states() {
     let file = create_test_file_with_content(64, "PLAIN_OBJ_");
     let uri = format!("s3/{}/plain.dat", plain);
     assert!(
-        run_s3m_with_minio(&minio, &[file.path().to_str().unwrap(), &uri])
+        run_s3m_with_rustfs(&rustfs, &[file.path().to_str().unwrap(), &uri])
             .status
             .success()
     );
@@ -1152,7 +1133,7 @@ async fn test_e2e_bucket_config_states() {
         ],
         vec!["object-lock", "get", &uri],
     ] {
-        let out = run_s3m_with_minio(&minio, &args);
+        let out = run_s3m_with_rustfs(&rustfs, &args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {:?}", out);
         assert!(out.stdout.is_empty(), "{args:?}: {:?}", out);
     }
@@ -1163,7 +1144,7 @@ async fn test_e2e_bucket_config_states() {
         vec!["object-lock", "get", missing.as_str()],
         vec!["object-lock", "get", missing.as_str(), "--json"],
     ] {
-        let out = run_s3m_with_minio(&minio, &args);
+        let out = run_s3m_with_rustfs(&rustfs, &args);
         assert_eq!(out.status.code(), Some(1), "{args:?}: {:?}", out);
         assert!(out.stdout.is_empty(), "{args:?}: {:?}", out);
         assert!(
@@ -1176,14 +1157,14 @@ async fn test_e2e_bucket_config_states() {
 
 #[tokio::test]
 async fn test_e2e_object_lock_json_output() {
-    let minio = MinioContext::get_or_start().await;
-    let owned = OwnedBucket::new(&minio, "e2e-objlock-json");
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-objlock-json");
     let bucket = owned.name.as_str();
-    make_lock_bucket(&minio, bucket);
+    make_lock_bucket(&rustfs, bucket);
 
     // Bucket default retention as JSON.
-    run_s3m_with_minio(
-        &minio,
+    run_s3m_with_rustfs(
+        &rustfs,
         &[
             "object-lock",
             "set",
@@ -1195,7 +1176,7 @@ async fn test_e2e_object_lock_json_output() {
         ],
     );
     assert_eq!(
-        bucket_lock_json(&minio, bucket),
+        bucket_lock_json(&rustfs, bucket),
         json!({
             "kind": "object-lock",
             "enabled": true,
@@ -1207,8 +1188,8 @@ async fn test_e2e_object_lock_json_output() {
     let file = create_test_file_with_content(256, "JSON_");
     let path = file.path().to_str().expect("path");
     let uri = format!("s3/{}/j.dat", bucket);
-    run_s3m_with_minio(
-        &minio,
+    run_s3m_with_rustfs(
+        &rustfs,
         &[
             path,
             &uri,
@@ -1218,7 +1199,7 @@ async fn test_e2e_object_lock_json_output() {
             FUTURE_DATE,
         ],
     );
-    let object = object_lock_json(&minio, &uri, None);
+    let object = object_lock_json(&rustfs, &uri, None);
     let mut keys: Vec<&str> = object
         .as_object()
         .unwrap()
@@ -1239,7 +1220,7 @@ async fn test_e2e_object_lock_json_output() {
 // ---------------------------------------------------------------------------
 
 fn run_against(server: &Server, args: &[&str]) -> Output {
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = Command::new(get_s3m_binary())
         .arg("--config")
         .arg(config.path())
@@ -1524,8 +1505,8 @@ struct RetentionReadback {
     retain_until_date: String,
 }
 
-fn read_object_lock(minio: &MinioContext, uri: &str) -> ObjectLockReadback {
-    let output = run_s3m_with_minio(minio, &["object-lock", "get", uri, "--json"]);
+fn read_object_lock(rustfs: &RustFSContext, uri: &str) -> ObjectLockReadback {
+    let output = run_s3m_with_rustfs(rustfs, &["object-lock", "get", uri, "--json"]);
     assert!(
         output.status.success(),
         "{}",
@@ -1536,9 +1517,9 @@ fn read_object_lock(minio: &MinioContext, uri: &str) -> ObjectLockReadback {
 
 #[tokio::test]
 async fn test_e2e_transformed_uploads_preserve_lock_and_bytes() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::new(&minio, "transform-lock");
-    make_lock_bucket(&minio, &bucket.name);
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::new(&rustfs, "transform-lock");
+    make_lock_bucket(&rustfs, &bucket.name);
     let data: Vec<u8> = (0..=255_u8).cycle().take(262_147).collect();
     let source = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(source.path(), &data).unwrap();
@@ -1550,9 +1531,9 @@ async fn test_e2e_transformed_uploads_preserve_lock_and_bytes() {
         ] {
             let key = encrypt.then_some("01234567890123456789012345678901");
             let config = create_config_file_with_options(
-                minio.endpoint(),
-                minio.access_key(),
-                minio.secret_key(),
+                rustfs.endpoint(),
+                rustfs.access_key(),
+                rustfs.secret_key(),
                 key,
                 compress,
             );
@@ -1591,9 +1572,9 @@ async fn test_e2e_transformed_uploads_preserve_lock_and_bytes() {
                 String::from_utf8_lossy(&upload.stderr)
             );
             let stored = format!("{uri}{suffix}");
-            let lock = read_object_lock(&minio, &stored);
-            let released = run_s3m_with_minio(
-                &minio,
+            let lock = read_object_lock(&rustfs, &stored);
+            let released = run_s3m_with_rustfs(
+                &rustfs,
                 &["object-lock", "set", &stored, "--legal-hold", "off"],
             );
             assert!(released.status.success());

@@ -173,7 +173,7 @@ fn test_ls_number_is_a_total_across_object_pages_in_text_and_json() {
         .expect(2)
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let json = run_s3m_with_config(
         config.path(),
         &[
@@ -224,7 +224,7 @@ fn test_ls_number_is_a_total_across_object_pages_in_text_and_json() {
 fn test_ls_number_zero_is_empty_success_without_requests() {
     let mut server = Server::new();
     let any_request = server.mock("GET", Matcher::Any).expect(0).create();
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
 
     let objects = run_s3m_with_config(config.path(), &["ls", "s3/bucket", "-n", "0", "--json"]);
     let uploads = run_s3m_with_config(
@@ -294,7 +294,7 @@ fn test_ls_multipart_total_follows_marker_pairs_with_prefix() {
         .expect(2)
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let json = run_s3m_with_config(
         config.path(),
         &[
@@ -386,7 +386,7 @@ fn test_ls_buckets_total_follows_continuation_token() {
         .expect(2)
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let json = run_s3m_with_config(config.path(), &["ls", "s3", "--number", "3", "--json"]);
     let text = run_s3m_with_config(config.path(), &["ls", "s3", "-n", "3"]);
 
@@ -417,7 +417,7 @@ fn test_ls_buckets_total_follows_continuation_token() {
 fn test_ls_host_only_rejects_bucket_scoped_flags_without_requests() {
     let mut server = Server::new();
     let any_request = server.mock("GET", Matcher::Any).expect(0).create();
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
 
     for (args, message) in [
         (
@@ -463,7 +463,7 @@ fn test_ls_host_only_rejects_bucket_scoped_flags_without_requests() {
 fn test_ls_rejects_invalid_arguments_without_requests() {
     let mut server = Server::new();
     let any_request = server.mock("GET", Matcher::Any).expect(0).create();
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
 
     for args in [
         vec!["ls", "s3/bucket", "--number"],
@@ -486,7 +486,7 @@ fn test_ls_rejects_invalid_arguments_without_requests() {
 fn test_ls_older_than_rejects_invalid_durations_without_requests() {
     let mut server = Server::new();
     let any_request = server.mock("GET", Matcher::Any).expect(0).create();
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
 
     for (value, message) in [
         ("30x", "Invalid duration '30x'. Expected Nd, Nh, or Nm"),
@@ -522,7 +522,7 @@ fn test_ls_listing_error_exits_nonzero_without_json() {
         .with_body("<Error><Code>AccessDenied</Code><Message>denied</Message></Error>")
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(config.path(), &["ls", "s3/bucket", "-n", "2", "--json"]);
 
     assert!(!output.status.success());
@@ -559,7 +559,7 @@ fn test_ls_json_one_result() {
         )]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(config.path(), &["ls", "s3/bucket", "--json"]);
 
     assert!(output.status.success());
@@ -581,7 +581,7 @@ fn test_ls_json_empty_results() {
         .with_body(list_objects_xml(&[]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(config.path(), &["ls", "s3/bucket", "--json"]);
 
     assert!(output.status.success());
@@ -602,7 +602,7 @@ fn test_ls_buckets_json() {
         )]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(config.path(), &["ls", "s3", "--json"]);
 
     assert!(output.status.success());
@@ -626,7 +626,7 @@ fn test_ls_plain_output_unchanged_without_json() {
         )]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(config.path(), &["ls", "s3/bucket"]);
 
     assert!(output.status.success());
@@ -649,7 +649,7 @@ fn test_get_meta_json_output() {
         .with_header("x-amz-meta-owner", "alice")
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(
         config.path(),
         &["get", "-m", "s3/bucket/file.txt", "--json"],
@@ -685,7 +685,7 @@ fn test_get_versions_json_output() {
         )]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(
         config.path(),
         &["get", "s3/bucket/prefix", "--versions", "--json"],
@@ -713,7 +713,7 @@ fn test_du_json_summary() {
         ]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(config.path(), &["du", "s3/bucket", "--json"]);
 
     assert!(output.status.success());
@@ -737,7 +737,7 @@ fn test_du_json_grouped_by_day() {
         ]))
         .create();
 
-    let config = create_config_file(&server.url(), "minioadmin", "minioadmin");
+    let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
     let output = run_s3m_with_config(
         config.path(),
         &["du", "s3/bucket", "--group-by", "day", "--json"],

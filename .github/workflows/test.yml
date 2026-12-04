@@ -115,7 +115,7 @@ jobs:
           --test integration_json_output
           --test integration_listing_progress
           --test integration_listing_public_api
-          --test integration_minio_runtime
+          --test integration_rustfs_runtime
           --test integration_multipart
           --test integration_s3_actions
           --test integration_stdin

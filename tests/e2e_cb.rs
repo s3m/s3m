@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{MinioContext, owned_bucket::OwnedBucket, run_s3m_with_minio};
+use common::{RustFSContext, owned_bucket::OwnedBucket, run_s3m_with_rustfs};
 use std::fs;
 use tempfile::TempDir;
 
@@ -23,8 +23,8 @@ const ACLS: [&str; 7] = [
     "bucket-owner-full-control",
 ];
 
-fn listed_buckets(minio: &MinioContext) -> Vec<String> {
-    let output = run_s3m_with_minio(minio, &["ls", "s3", "--json"]);
+fn listed_buckets(rustfs: &RustFSContext) -> Vec<String> {
+    let output = run_s3m_with_rustfs(rustfs, &["ls", "s3", "--json"]);
     assert!(
         output.status.success(),
         "{}",
@@ -62,32 +62,32 @@ fn assert_created(output: &std::process::Output, args: &[&str]) {
 
 #[tokio::test]
 async fn test_e2e_create_bucket_and_recreate_keeps_objects() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::new(&minio, "recreate");
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::new(&rustfs, "recreate");
     let target = format!("s3/{}", bucket.name);
-    assert!(!listed_buckets(&minio).contains(&bucket.name));
+    assert!(!listed_buckets(&rustfs).contains(&bucket.name));
 
     let args = ["cb", target.as_str()];
-    assert_created(&run_s3m_with_minio(&minio, &args), &args);
-    assert!(listed_buckets(&minio).contains(&bucket.name));
+    assert_created(&run_s3m_with_rustfs(&rustfs, &args), &args);
+    assert!(listed_buckets(&rustfs).contains(&bucket.name));
 
     let dir = TempDir::new().unwrap();
     let source = dir.path().join("keep.txt");
     fs::write(&source, b"survives a repeated cb").unwrap();
     let object = format!("{target}/keep.txt");
-    let upload = run_s3m_with_minio(&minio, &["-q", source.to_str().unwrap(), &object]);
+    let upload = run_s3m_with_rustfs(&rustfs, &["-q", source.to_str().unwrap(), &object]);
     assert!(upload.status.success());
 
     // S3 answers 409 BucketAlreadyOwnedByYou outside us-east-1; RustFS and
     // us-east-1 answer 200. Either way the existing contents must survive.
-    let again = run_s3m_with_minio(&minio, &args);
+    let again = run_s3m_with_rustfs(&rustfs, &args);
     let stderr = String::from_utf8_lossy(&again.stderr);
     assert!(
         again.status.success() || stderr.contains("BucketAlreadyOwnedByYou"),
         "{stderr}"
     );
     let restored = dir.path().join("restored.txt");
-    let download = run_s3m_with_minio(&minio, &["get", &object, restored.to_str().unwrap()]);
+    let download = run_s3m_with_rustfs(&rustfs, &["get", &object, restored.to_str().unwrap()]);
     assert!(
         download.status.success(),
         "{}",
@@ -98,30 +98,30 @@ async fn test_e2e_create_bucket_and_recreate_keeps_objects() {
 
 #[tokio::test]
 async fn test_e2e_create_bucket_accepts_every_canned_acl() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     for acl in ACLS {
         for flag in ["--acl", "-a"] {
-            let bucket = OwnedBucket::new(&minio, "acl");
+            let bucket = OwnedBucket::new(&rustfs, "acl");
             let target = format!("s3/{}", bucket.name);
             let args = ["cb", target.as_str(), flag, acl];
 
-            assert_created(&run_s3m_with_minio(&minio, &args), &args);
-            assert!(listed_buckets(&minio).contains(&bucket.name), "{args:?}");
+            assert_created(&run_s3m_with_rustfs(&rustfs, &args), &args);
+            assert!(listed_buckets(&rustfs).contains(&bucket.name), "{args:?}");
         }
     }
 }
 
 #[tokio::test]
 async fn test_e2e_create_bucket_rejects_invalid_names() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     for (target, message) in [
         ("s3/Invalid_Bucket", "Invalid bucket name 'Invalid_Bucket'"),
         ("s3/ab", "Must be 3-63 characters long"),
         ("s3", "Bucket name missing"),
     ] {
-        let output = run_s3m_with_minio(&minio, &["cb", target]);
+        let output = run_s3m_with_rustfs(&rustfs, &["cb", target]);
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{target}: {stderr}");
         assert!(stderr.contains(message), "{target}: {stderr}");

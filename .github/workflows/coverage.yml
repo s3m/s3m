@@ -27,8 +27,8 @@ jobs:
           id="$(docker run -d --name s3m-coverage-rustfs \
             -p 9000:9000 \
             -p 9001:9001 \
-            -e RUSTFS_ACCESS_KEY=minioadmin \
-            -e RUSTFS_SECRET_KEY=minioadmin \
+            -e RUSTFS_ACCESS_KEY=rustfsadmin \
+            -e RUSTFS_SECRET_KEY=rustfsadmin \
             ghcr.io/rustfs/rustfs:1.0.0)"
           echo "id=${id}" >> "$GITHUB_OUTPUT"
 
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           for _ in {1..30}; do
-            if curl -sf http://127.0.0.1:9000/minio/health/live >/dev/null; then
+            if curl -sf http://127.0.0.1:9000/health/ready >/dev/null; then
               exit 0
             fi
             sleep 1
@@ -65,9 +65,9 @@ jobs:
           LLVM_PROFILE_FILE: ${{ github.workspace }}/coverage-int-%p-%m.profraw
           RUSTFLAGS: -Cinstrument-coverage -Ccodegen-units=1 -Clink-dead-code -Coverflow-checks=off
           RUSTDOCFLAGS: -Cinstrument-coverage -Ccodegen-units=1 -Clink-dead-code -Coverflow-checks=off
-          MINIO_ENDPOINT: http://127.0.0.1:9000
-          MINIO_ACCESS_KEY: minioadmin
-          MINIO_SECRET_KEY: minioadmin
+          RUSTFS_ENDPOINT: http://127.0.0.1:9000
+          RUSTFS_ACCESS_KEY: rustfsadmin
+          RUSTFS_SECRET_KEY: rustfsadmin
           # COMPLIANCE retention cannot be removed through S3. This job owns the
           # service and removes it in "Stop RustFS", so the retained Object Lock
           # tests may run against it (see tests/common/owned_bucket.rs).

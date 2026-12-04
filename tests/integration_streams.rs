@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{MinioContext, calculate_file_hash, get_s3m_binary};
+use common::{RustFSContext, calculate_file_hash, get_s3m_binary};
 use rkyv::{rancor::Error as RkyvError, to_bytes};
 use s3m::{
     cli::globals::GlobalArgs,
@@ -52,7 +52,7 @@ hosts:
     config_path
 }
 
-fn write_minio_config(home: &Path, minio: &MinioContext) -> PathBuf {
+fn write_rustfs_config(home: &Path, rustfs: &RustFSContext) -> PathBuf {
     let config_dir = home.join(".config").join("s3m");
     fs::create_dir_all(&config_dir).unwrap();
     let config_path = config_dir.join("config.yml");
@@ -66,9 +66,9 @@ hosts:
     access_key: {}
     secret_key: {}
 ",
-            minio.endpoint(),
-            minio.access_key(),
-            minio.secret_key()
+            rustfs.endpoint(),
+            rustfs.access_key(),
+            rustfs.secret_key()
         ),
     )
     .unwrap();
@@ -84,15 +84,15 @@ fn test_s3() -> S3 {
     )
 }
 
-fn minio_s3(minio: &MinioContext, bucket: &str) -> S3 {
+fn rustfs_s3(rustfs: &RustFSContext, bucket: &str) -> S3 {
     S3::new(
         &Credentials::new(
-            minio.access_key(),
-            &SecretString::new(minio.secret_key().to_string().into()),
+            rustfs.access_key(),
+            &SecretString::new(rustfs.secret_key().to_string().into()),
         ),
         &Region::Custom {
             name: String::new(),
-            endpoint: minio.endpoint().to_string(),
+            endpoint: rustfs.endpoint().to_string(),
         },
         Some(bucket.to_string()),
         false,
@@ -287,7 +287,7 @@ fn run_streams(home: &Path, args: &[&str]) -> std::process::Output {
 async fn create_live_resumable_state(
     layout: Layout,
     home: &Path,
-    minio: &MinioContext,
+    rustfs: &RustFSContext,
     bucket: &str,
     key: &str,
 ) -> (String, PathBuf) {
@@ -307,7 +307,7 @@ async fn create_live_resumable_state(
     let file_size = fs::metadata(&source).unwrap().len();
     let part_size = 5 * 1024 * 1024_u64;
 
-    let s3 = minio_s3(minio, bucket);
+    let s3 = rustfs_s3(rustfs, bucket);
     let create = CreateMultipartUpload::new(key, None, None, None, None)
         .request(&s3)
         .await
@@ -356,7 +356,7 @@ async fn create_live_resumable_state(
 async fn create_partially_uploaded_live_resumable_state(
     layout: Layout,
     home: &Path,
-    minio: &MinioContext,
+    rustfs: &RustFSContext,
     bucket: &str,
     key: &str,
 ) -> (String, PathBuf) {
@@ -376,7 +376,7 @@ async fn create_partially_uploaded_live_resumable_state(
     let file_size = fs::metadata(&source).unwrap().len();
     let part_size = 5 * 1024 * 1024_u64;
 
-    let s3 = minio_s3(minio, bucket);
+    let s3 = rustfs_s3(rustfs, bucket);
     let create = CreateMultipartUpload::new(key, None, None, None, None)
         .request(&s3)
         .await
@@ -830,16 +830,16 @@ fn test_streams_json_flag_placement_is_equivalent() {
 
 #[tokio::test]
 async fn test_streams_resume_completes_live_multipart_upload() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
     let bucket = "streams-resume-live";
     let key = "resumed.bin";
-    minio.create_bucket(bucket).await.unwrap();
+    rustfs.create_bucket(bucket).await.unwrap();
 
     for layout in LAYOUTS {
         let home = tempdir().unwrap();
-        write_minio_config(home.path(), &minio);
+        write_rustfs_config(home.path(), &rustfs);
         let (id, source_path) =
-            create_live_resumable_state(layout, home.path(), &minio, bucket, key).await;
+            create_live_resumable_state(layout, home.path(), &rustfs, bucket, key).await;
 
         let output = run_streams(home.path(), &["streams", "resume", &id]);
         assert!(
@@ -874,18 +874,18 @@ async fn test_streams_resume_completes_live_multipart_upload() {
 
 #[tokio::test]
 async fn test_streams_resume_completes_partially_uploaded_live_multipart_upload() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
     let bucket = "streams-resume-partial-live";
     let key = "resumed-partial.bin";
-    minio.create_bucket(bucket).await.unwrap();
+    rustfs.create_bucket(bucket).await.unwrap();
 
     for layout in LAYOUTS {
         let home = tempdir().unwrap();
-        write_minio_config(home.path(), &minio);
+        write_rustfs_config(home.path(), &rustfs);
         let (id, source_path) = create_partially_uploaded_live_resumable_state(
             layout,
             home.path(),
-            &minio,
+            &rustfs,
             bucket,
             key,
         )

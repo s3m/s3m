@@ -349,7 +349,7 @@ hosts:
     const CONF_ENDPOINT_AND_REGION: &str = r"---
 hosts:
   s3:
-    endpoint: https://minio.example.com
+    endpoint: https://rustfs.example.com
     region: us-east-1
     access_key: XXX
     secret_key: YYY
@@ -604,7 +604,7 @@ hosts:
             r,
             Region::Custom {
                 name: "us-east-1".to_string(),
-                endpoint: "https://minio.example.com".to_string(),
+                endpoint: "https://rustfs.example.com".to_string(),
             }
         );
     }

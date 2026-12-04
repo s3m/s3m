@@ -581,29 +581,28 @@ keep the common entry points one path deep; the full S3 actions live under
 # Unit + integration tests (workspace: s3m + s3m-core)
 cargo test --workspace
 
-# Integration tests with MinIO (Podman)
-just container            # start MinIO (idempotent)
-just test-integration     # run MinIO-backed e2e tests against that MinIO
-# or in one go
-just container test-integration
+# Integration tests in a disposable RustFS container (Podman)
+just test-integration
 # full suite (fmt + clippy + docs + unit + integration)
 just test
 # hunt a flaky test: run a target many times, failed runs are kept in target/stress/
 just test-stress                        # the streams tests, 100 times
 just test-stress 300 --workspace --lib  # the unit tests, 300 times
-# stop/clean the container
-podman rm -f s3m-test-minio
+# start or remove a persistent RustFS instance for manual testing
+just container
+podman rm -f s3m-test-rustfs
 ```
 
-Example `config.yml` for the default MinIO container:
+Example `config.yml` for a new RustFS instance started by `just container`.
+If you reuse an existing container, use the credentials it was started with.
 
 ```yaml
 ---
 hosts:
-  minio:
+  rustfs:
     endpoint: http://localhost:9000
-    access_key: minioadmin
-    secret_key: minioadmin
+    access_key: rustfsadmin
+    secret_key: rustfsadmin
 ```
 
 ### Test Coverage

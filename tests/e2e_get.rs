@@ -18,9 +18,9 @@
 mod common;
 
 use common::{
-    MinioContext, calculate_file_hash, create_config_file, create_config_file_with_options,
+    RustFSContext, calculate_file_hash, create_config_file, create_config_file_with_options,
     create_test_file_with_content, decompress_zstd_to, get_s3m_binary, owned_bucket::OwnedBucket,
-    run_s3m_with_minio,
+    run_s3m_with_rustfs,
 };
 use serde_json::Value;
 use std::fs;
@@ -30,8 +30,8 @@ use std::process::{Command, Output};
 use tempfile::{NamedTempFile, TempDir};
 
 /// Run s3m from `cwd`, where `get` writes when no destination is given.
-fn run_in(minio: &MinioContext, cwd: &Path, args: &[&str]) -> Output {
-    let config = create_config_file(minio.endpoint(), minio.access_key(), minio.secret_key());
+fn run_in(rustfs: &RustFSContext, cwd: &Path, args: &[&str]) -> Output {
+    let config = create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     Command::new(get_s3m_binary())
         .current_dir(cwd)
         .arg("--config")
@@ -60,10 +60,10 @@ fn entries(dir: &Path) -> Vec<String> {
 
 #[tokio::test]
 async fn test_e2e_put_and_get_object() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-get-bucket";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -78,7 +78,7 @@ async fn test_e2e_put_and_get_object() {
     let file_path = test_file.path().to_str().expect("Invalid path");
     let s3_uri = format!("s3/{}/get-test.txt", bucket_name);
 
-    let upload_output = run_s3m_with_minio(&minio, &[file_path, &s3_uri]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &[file_path, &s3_uri]);
     assert!(upload_output.status.success(), "Upload should succeed");
 
     // Download the file
@@ -86,7 +86,7 @@ async fn test_e2e_put_and_get_object() {
     let download_path = download_dir.path().join("downloaded.txt");
     let download_path_str = download_path.to_str().expect("Invalid download path");
 
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri, download_path_str]);
+    let download_output = run_s3m_with_rustfs(&rustfs, &["get", &s3_uri, download_path_str]);
 
     assert!(download_output.status.success(), "Download should succeed");
 
@@ -100,10 +100,10 @@ async fn test_e2e_put_and_get_object() {
 
 #[tokio::test]
 async fn test_e2e_decrypt_and_verify_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-decrypt-verify";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -117,9 +117,9 @@ async fn test_e2e_decrypt_and_verify_hash() {
 
     // Create config with encryption
     let config_file = create_config_file_with_options(
-        minio.endpoint(),
-        minio.access_key(),
-        minio.secret_key(),
+        rustfs.endpoint(),
+        rustfs.access_key(),
+        rustfs.secret_key(),
         Some(enc_key),
         false,
     );
@@ -174,10 +174,10 @@ async fn test_e2e_decrypt_and_verify_hash() {
 
 #[tokio::test]
 async fn test_e2e_decompress_and_verify_hash() {
-    let minio = MinioContext::get_or_start().await;
+    let rustfs = RustFSContext::get_or_start().await;
 
     let bucket_name = "e2e-decompress-verify";
-    minio
+    rustfs
         .create_bucket(bucket_name)
         .await
         .expect("Bucket creation");
@@ -189,7 +189,7 @@ async fn test_e2e_decompress_and_verify_hash() {
     let s3_uri = format!("s3/{}/decompress-test.dat", bucket_name);
 
     // Upload compressed
-    let upload_output = run_s3m_with_minio(&minio, &["--compress", file_path, &s3_uri]);
+    let upload_output = run_s3m_with_rustfs(&rustfs, &["--compress", file_path, &s3_uri]);
     assert!(
         upload_output.status.success(),
         "Compressed upload should succeed"
@@ -201,7 +201,7 @@ async fn test_e2e_decompress_and_verify_hash() {
     let compressed_path_str = compressed_path.to_str().expect("Invalid path");
 
     let s3_uri_zst = format!("{}.zst", s3_uri);
-    let download_output = run_s3m_with_minio(&minio, &["get", &s3_uri_zst, compressed_path_str]);
+    let download_output = run_s3m_with_rustfs(&rustfs, &["get", &s3_uri_zst, compressed_path_str]);
     assert!(
         download_output.status.success(),
         "Download compressed file should succeed"
@@ -226,12 +226,12 @@ async fn test_e2e_decompress_and_verify_hash() {
 
 #[tokio::test]
 async fn test_e2e_get_refuses_existing_file_unless_forced() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::create(&minio, "force").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "force").await;
     let source = create_test_file_with_content(64 * 1024, "FORCE_OVERWRITE_");
     let uri = format!("s3/{}/force.dat", bucket.name);
     let upload_args = ["-q", source.path().to_str().unwrap(), uri.as_str()];
-    assert_success(&run_s3m_with_minio(&minio, &upload_args), &upload_args);
+    assert_success(&run_s3m_with_rustfs(&rustfs, &upload_args), &upload_args);
 
     let dir = TempDir::new().unwrap();
     let dest = dir.path().join("existing.dat");
@@ -239,7 +239,7 @@ async fn test_e2e_get_refuses_existing_file_unless_forced() {
     fs::write(&dest, local).unwrap();
     let dest_str = dest.to_str().unwrap();
 
-    let refused = run_s3m_with_minio(&minio, &["get", &uri, dest_str]);
+    let refused = run_s3m_with_rustfs(&rustfs, &["get", &uri, dest_str]);
     assert_eq!(refused.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&refused.stderr).contains("already exists"));
     assert_eq!(String::from_utf8_lossy(&refused.stdout), "");
@@ -248,7 +248,7 @@ async fn test_e2e_get_refuses_existing_file_unless_forced() {
     for flag in ["--force", "-f"] {
         fs::write(&dest, local).unwrap();
         let args = ["get", uri.as_str(), dest_str, flag, "-q"];
-        let output = run_s3m_with_minio(&minio, &args);
+        let output = run_s3m_with_rustfs(&rustfs, &args);
         assert_success(&output, &args);
         assert!(output.stdout.is_empty(), "{args:?}");
         assert_eq!(
@@ -261,8 +261,8 @@ async fn test_e2e_get_refuses_existing_file_unless_forced() {
 
 #[tokio::test]
 async fn test_e2e_get_meta_and_versions_skip_the_body() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::create(&minio, "meta").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "meta").await;
     let source = create_test_file_with_content(4096, "META_");
     let uri = format!("s3/{}/dir/meta.dat", bucket.name);
     let upload_args = [
@@ -272,10 +272,10 @@ async fn test_e2e_get_meta_and_versions_skip_the_body() {
         source.path().to_str().unwrap(),
         &uri,
     ];
-    assert_success(&run_s3m_with_minio(&minio, &upload_args), &upload_args);
+    assert_success(&run_s3m_with_rustfs(&rustfs, &upload_args), &upload_args);
     let cwd = TempDir::new().unwrap();
 
-    let text = run_in(&minio, cwd.path(), &["get", &uri, "-m"]);
+    let text = run_in(&rustfs, cwd.path(), &["get", &uri, "-m"]);
     assert_success(&text, &["get -m"]);
     let stdout = String::from_utf8_lossy(&text.stdout);
     let fields: Vec<(&str, &str)> = stdout
@@ -286,7 +286,7 @@ async fn test_e2e_get_meta_and_versions_skip_the_body() {
     assert!(fields.contains(&("content-length", "4096")), "{stdout}");
     assert!(fields.contains(&("x-amz-meta-owner", "alice")), "{stdout}");
 
-    let json = run_in(&minio, cwd.path(), &["get", &uri, "--meta", "--json"]);
+    let json = run_in(&rustfs, cwd.path(), &["get", &uri, "--meta", "--json"]);
     assert_success(&json, &["get --meta --json"]);
     let meta: Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(meta.get("bucket"), Some(&Value::from(bucket.name.as_str())));
@@ -297,7 +297,7 @@ async fn test_e2e_get_meta_and_versions_skip_the_body() {
         Some(&serde_json::json!({"owner": "alice"}))
     );
 
-    let versions = run_in(&minio, cwd.path(), &["get", &uri, "--versions", "--json"]);
+    let versions = run_in(&rustfs, cwd.path(), &["get", &uri, "--versions", "--json"]);
     assert_success(&versions, &["get --versions --json"]);
     let listing: Value = serde_json::from_slice(&versions.stdout).unwrap();
     let entries_json = listing.get("versions").and_then(Value::as_array).unwrap();
@@ -312,23 +312,23 @@ async fn test_e2e_get_meta_and_versions_skip_the_body() {
 
 #[tokio::test]
 async fn test_e2e_get_service_failures_leave_no_file() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::create(&minio, "failure").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "failure").await;
     let source = create_test_file_with_content(1024, "DENIED_");
     let uri = format!("s3/{}/present.dat", bucket.name);
     let upload_args = ["-q", source.path().to_str().unwrap(), uri.as_str()];
-    assert_success(&run_s3m_with_minio(&minio, &upload_args), &upload_args);
+    assert_success(&run_s3m_with_rustfs(&rustfs, &upload_args), &upload_args);
     let cwd = TempDir::new().unwrap();
 
     let missing = run_in(
-        &minio,
+        &rustfs,
         cwd.path(),
         &["get", &format!("s3/{}/absent.dat", bucket.name)],
     );
     assert_eq!(missing.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Code: NoSuchKey"));
 
-    let wrong_secret = create_config_file(minio.endpoint(), minio.access_key(), "wrong-secret");
+    let wrong_secret = create_config_file(rustfs.endpoint(), rustfs.access_key(), "wrong-secret");
     let denied = Command::new(get_s3m_binary())
         .current_dir(cwd.path())
         .arg("--config")
@@ -346,17 +346,17 @@ async fn test_e2e_get_service_failures_leave_no_file() {
 
 #[tokio::test]
 async fn test_e2e_share_url_serves_exact_bytes_until_tampered() {
-    let minio = MinioContext::get_or_start().await;
-    let bucket = OwnedBucket::create(&minio, "share").await;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "share").await;
     let source = create_test_file_with_content(2048, "SHARED_");
     let uri = format!("s3/{}/dir/my file (1).txt", bucket.name);
     let upload_args = ["-q", source.path().to_str().unwrap(), uri.as_str()];
-    assert_success(&run_s3m_with_minio(&minio, &upload_args), &upload_args);
+    assert_success(&run_s3m_with_rustfs(&rustfs, &upload_args), &upload_args);
     let expected = fs::read(source.path()).unwrap();
 
     for flags in [vec![], vec!["--expire", "43200"], vec!["-e", "604800"]] {
         let args = [vec!["share", uri.as_str()], flags].concat();
-        let output = run_s3m_with_minio(&minio, &args);
+        let output = run_s3m_with_rustfs(&rustfs, &args);
         assert_success(&output, &args);
         let url = String::from_utf8(output.stdout).unwrap();
         let url = url.trim_end();

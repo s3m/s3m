@@ -3,20 +3,20 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExternalMinioConfig {
+pub struct ExternalRustFSConfig {
     pub endpoint: String,
     pub access_key: String,
     pub secret_key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum MinioRuntime {
-    External(ExternalMinioConfig),
+pub enum RustFSRuntime {
+    External(ExternalRustFSConfig),
     ManagedContainer { podman_socket: Option<PathBuf> },
 }
 
 #[allow(dead_code)]
-pub const STARTUP_HINT: &str = "Set MINIO_ENDPOINT/MINIO_ACCESS_KEY/MINIO_SECRET_KEY to use an external S3 service, or start a Docker/Podman socket for the RustFS testcontainer before running the e2e suite.";
+pub const STARTUP_HINT: &str = "Set RUSTFS_ENDPOINT/RUSTFS_ACCESS_KEY/RUSTFS_SECRET_KEY to use an external S3 service, or start a Docker/Podman socket for the RustFS testcontainer before running the e2e suite.";
 
 #[allow(dead_code)]
 static ENV_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
@@ -26,21 +26,21 @@ pub fn lock_runtime_env() -> MutexGuard<'static, ()> {
     ENV_LOCK.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-pub fn resolve_minio_runtime(default_access_key: &str, default_secret_key: &str) -> MinioRuntime {
-    if let Ok(endpoint) = env::var("MINIO_ENDPOINT") {
+pub fn resolve_rustfs_runtime(default_access_key: &str, default_secret_key: &str) -> RustFSRuntime {
+    if let Ok(endpoint) = env::var("RUSTFS_ENDPOINT") {
         let access_key =
-            env::var("MINIO_ACCESS_KEY").unwrap_or_else(|_| default_access_key.to_string());
+            env::var("RUSTFS_ACCESS_KEY").unwrap_or_else(|_| default_access_key.to_string());
         let secret_key =
-            env::var("MINIO_SECRET_KEY").unwrap_or_else(|_| default_secret_key.to_string());
+            env::var("RUSTFS_SECRET_KEY").unwrap_or_else(|_| default_secret_key.to_string());
 
-        return MinioRuntime::External(ExternalMinioConfig {
+        return RustFSRuntime::External(ExternalRustFSConfig {
             endpoint,
             access_key,
             secret_key,
         });
     }
 
-    MinioRuntime::ManagedContainer {
+    RustFSRuntime::ManagedContainer {
         podman_socket: autoconfigure_podman_socket(),
     }
 }

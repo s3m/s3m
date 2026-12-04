@@ -44,9 +44,9 @@ fn retained_tests_reject_unowned_external_services_before_any_request() {
             let mut child = Command::new(std::env::current_exe().expect("test executable"));
             child
                 .args([test, "--exact", "--nocapture"])
-                .env("MINIO_ENDPOINT", &endpoint)
-                .env("MINIO_ACCESS_KEY", "minioadmin")
-                .env("MINIO_SECRET_KEY", "minioadmin")
+                .env("RUSTFS_ENDPOINT", &endpoint)
+                .env("RUSTFS_ACCESS_KEY", "rustfsadmin")
+                .env("RUSTFS_SECRET_KEY", "rustfsadmin")
                 .env_remove("S3M_DISPOSABLE_OBJECT_LOCK_ENDPOINT")
                 .env_remove("S3M_DISPOSABLE_OBJECT_LOCK_CONTAINER_ID");
             if let Some(value) = owned_endpoint {
