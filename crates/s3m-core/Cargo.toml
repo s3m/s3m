@@ -25,6 +25,7 @@ bytesize = "2"
 chacha20poly1305 = "0.11.0"
 crc32c = "0.6"
 crc32fast = "1.5"
+dirs = "7"
 futures = "0.3"
 http = "1"
 http-body = "1"
@@ -46,6 +47,7 @@ rustls-platform-verifier = "0.7"
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
+serde_path_to_error = "0.1"
 sled = "0.34"
 socket2 = "0.6"
 tempfile = "3"

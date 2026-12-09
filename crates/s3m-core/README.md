@@ -77,6 +77,21 @@ fn handle(err: Error) {
 }
 ```
 
+### Hosts from `config.yml`
+
+The hosts the s3m CLI uses can be reached from the library too:
+
+```rust,no_run
+use s3m_core::{S3, config::{Config, config_dir}};
+
+fn client(host_name: &str, bucket: &str) -> anyhow::Result<S3> {
+    let config = Config::new(config_dir().join("config.yml"))?;
+    let host = config.get_host(host_name)?;
+    let credentials = host.credentials(host_name, false)?;
+    Ok(S3::new(&credentials, &host.get_region()?, Some(bucket.to_string()), false))
+}
+```
+
 ### Uploading from a reader
 
 `PutObjectReader` uploads a body from any `AsyncRead` (memory, an open file,

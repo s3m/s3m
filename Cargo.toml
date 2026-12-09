@@ -65,7 +65,6 @@ chacha20poly1305 = "0.11.0"
 clap = { version = "4", features = ["env", "string"] }
 colored = "3"
 crc32c = "0.6"
-dirs = "7"
 env_logger = "0.11"
 futures = "0.3"
 http = "1"
@@ -79,8 +78,6 @@ reqwest = { version = "0.13", default-features = false, features = ["stream", "r
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-serde_path_to_error = "0.1"
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize"] }
 tempfile = "3"
 tokio = { version = "1", features = [
     "rt-multi-thread",

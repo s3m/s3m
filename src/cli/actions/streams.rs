@@ -452,7 +452,7 @@ async fn resume_stream(
     let stream_metadata = validate_resume_entry(&entry, id)?;
     let file_metadata = validate_resume_file(&stream_metadata)?;
 
-    let config = Config::new(config_file.to_path_buf())?;
+    let config = Config::new(config_file)?;
     let location = crate::cli::s3_location::parse_location(
         &format!(
             "{}/{}/{}",

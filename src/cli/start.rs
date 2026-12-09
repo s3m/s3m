@@ -13,7 +13,6 @@ use clap::ArgMatches;
 use colored::Colorize;
 use secrecy::{ExposeSecret, SecretString};
 use std::{
-    ffi::OsString,
     path::{Path, PathBuf},
     process::exit,
 };
@@ -181,25 +180,9 @@ fn resolve_s3_and_action(
     Ok((s3, action))
 }
 
-/// Environment variable that replaces `~/.config/s3m` as the directory holding the default
-/// `config.yml` and the local upload state (`streams/`).
-pub const S3M_HOME_ENV: &str = "S3M_HOME";
-
-fn config_dir() -> PathBuf {
-    config_dir_from(std::env::var_os(S3M_HOME_ENV), dirs::home_dir())
-}
-
-/// A non-empty `S3M_HOME` wins; otherwise `<home>/.config/s3m`, with the temp directory
-/// standing in for a missing home.
-fn config_dir_from(s3m_home: Option<OsString>, home: Option<PathBuf>) -> PathBuf {
-    if let Some(dir) = s3m_home.filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir);
-    }
-
-    home.unwrap_or_else(std::env::temp_dir)
-        .join(".config")
-        .join("s3m")
-}
+// `S3M_HOME`, otherwise `~/.config/s3m`: the same directory a library user
+// finds through `s3m_core::config`.
+use s3m_core::config::config_dir;
 
 /// # Errors
 /// Will return an error if the config file is not found
@@ -220,7 +203,7 @@ pub fn start() -> Result<(S3, Action, GlobalArgs)> {
 
     let mut global_args = build_global_args(&matches);
     let config_file = resolve_config_file(&matches, &config_path);
-    let config = Config::new(config_file.clone())?;
+    let config = Config::new(&config_file)?;
 
     log::debug!("config: {config:#?}");
 
@@ -288,41 +271,6 @@ hosts:
     region: us-east-1
     access_key: XXX
     secret_key: YYY";
-
-    #[test]
-    fn test_config_dir_defaults_to_home_config() {
-        assert_eq!(
-            config_dir_from(None, Some(PathBuf::from("/home/u"))),
-            PathBuf::from("/home/u/.config/s3m")
-        );
-    }
-
-    #[test]
-    fn test_config_dir_honours_s3m_home() {
-        assert_eq!(
-            config_dir_from(
-                Some(OsString::from("/var/lib/s3m")),
-                Some(PathBuf::from("/home/u"))
-            ),
-            PathBuf::from("/var/lib/s3m")
-        );
-    }
-
-    #[test]
-    fn test_config_dir_ignores_empty_s3m_home() {
-        assert_eq!(
-            config_dir_from(Some(OsString::new()), Some(PathBuf::from("/home/u"))),
-            PathBuf::from("/home/u/.config/s3m")
-        );
-    }
-
-    #[test]
-    fn test_config_dir_without_home_uses_temp_dir() {
-        assert_eq!(
-            config_dir_from(None, None),
-            std::env::temp_dir().join(".config").join("s3m")
-        );
-    }
 
     #[test]
     fn test_get_host_from_hbk() {

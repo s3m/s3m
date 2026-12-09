@@ -9,6 +9,7 @@
 //! - [`stream`]: resumable multipart uploads plus the compression/encryption
 //!   transfer pipelines.
 
+pub mod config;
 pub mod progressbar;
 pub mod s3;
 pub mod stream;
