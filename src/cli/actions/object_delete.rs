@@ -72,12 +72,20 @@ pub async fn handle(s3: &S3, action: Action) -> Result<()> {
                     .bypass_governance(bypass_governance)
                     .request(target_s3)
                     .await?;
-                // An answer for another version says nothing of this one.
+                // An answer for another version, or that calls the version
+                // found holding data a delete marker, says nothing of it.
                 if let (Some(asked), Some(answered)) = (version_id, output.version_id.as_deref())
                     && asked != answered
                 {
                     return Err(anyhow!(
                         "{target_key}: the delete of version {asked} answered for version {answered}; not confirmed"
+                    ));
+                }
+                if let (Some(asked), Some(VersionLookup::Found)) = (version_id, found)
+                    && output.delete_marker
+                {
+                    return Err(anyhow!(
+                        "{target_key}: the delete of version {asked}, found holding data, answered for a delete marker; not confirmed"
                     ));
                 }
                 println!(
@@ -338,8 +346,10 @@ fn single_delete_target<'a>(
 /// What a lookup of a version said before it was deleted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum VersionLookup {
-    /// The key has the version.
+    /// The key has the version, and it holds data.
     Found,
+    /// The key has the version, and it is a delete marker.
+    Marker,
     /// The version could not be looked up (no permission to): its delete
     /// was sent, but nothing confirms it removed anything.
     Unconfirmed,
@@ -380,7 +390,7 @@ async fn look_up_version(s3: &S3, key: &str, version: &str) -> Result<VersionLoo
         200 if !marker && named.map_or(version == "null", |named| named == version) => {
             Ok(VersionLookup::Found)
         }
-        405 if marker && named.is_none_or(|named| named == version) => Ok(VersionLookup::Found),
+        405 if marker && named.is_none_or(|named| named == version) => Ok(VersionLookup::Marker),
         200 | 405 => Err(anyhow!(
             "{key}: the lookup of version {version} answered {} without naming it; nothing deleted",
             answer.status
@@ -409,7 +419,7 @@ fn single_delete_message(
         (Some(v), Some(VersionLookup::Unconfirmed)) => format!(
             "{key}: delete of version {v} sent; not confirmed (the version could not be looked up)"
         ),
-        (Some(v), _) if output.delete_marker => format!("{key}: deleted delete marker {v}"),
+        (Some(v), Some(VersionLookup::Marker)) => format!("{key}: deleted delete marker {v}"),
         (Some(v), _) => format!("{key}: deleted version {v}"),
         (None, _) if output.delete_marker => match &output.version_id {
             Some(v) => {

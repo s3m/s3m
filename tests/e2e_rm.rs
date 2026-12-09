@@ -893,6 +893,44 @@ mod delete_version {
         );
     }
 
+    /// A version or a flag that is there and cannot be read, or is blank,
+    /// is not one that is absent: the `null` version is not taken from it.
+    #[test]
+    fn a_lookup_with_an_unreadable_version_deletes_nothing() {
+        refused(
+            200,
+            &[("x-amz-version-id", "")],
+            "HeadObject answered with an unreadable x-amz-version-id",
+        );
+        refused(
+            405,
+            &[
+                ("x-amz-version-id", "v1"),
+                ("x-amz-delete-marker", "true, false"),
+            ],
+            "HeadObject answered with an unreadable x-amz-delete-marker",
+        );
+    }
+
+    /// The version found holding data cannot be a delete marker when it is
+    /// deleted: such an answer confirms nothing.
+    #[test]
+    fn a_delete_that_contradicts_the_lookup_is_not_reported_done() {
+        let mut server = Server::new();
+        let head = head(&mut server, 200, NAMED);
+        let delete = delete(&mut server, true, 1);
+        let out = rm(&server);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("found holding data, answered for a delete marker; not confirmed"),
+            "{stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+        head.assert();
+        delete.assert();
+    }
+
     /// A delete answered for another version says nothing of this one.
     #[test]
     fn a_delete_answered_for_another_version_is_not_reported_done() {
