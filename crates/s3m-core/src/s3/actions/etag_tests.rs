@@ -232,6 +232,8 @@ fn a_version_or_a_flag_is_read_as_it_is_or_refused() -> Result<()> {
     ensure!(matches!(of(version, &[])?, Ok(None)));
     ensure!(matches!(of(version, &[b"v1"])?, Ok(Some(ref v)) if v == "v1"));
     ensure!(matches!(of(version, &[b"v1", b"v1"])?, Ok(Some(ref v)) if v == "v1"));
+    // Any UTF-8, as it reads.
+    ensure!(matches!(of(version, &["café".as_bytes()])?, Ok(Some(ref v)) if v == "café"));
     for refused in [&[&b""[..]][..], &[b"  "], &[b"\xff"], &[b"v1", b"v2"]] {
         ensure!(of(version, refused)?.is_err(), "{refused:?}");
     }

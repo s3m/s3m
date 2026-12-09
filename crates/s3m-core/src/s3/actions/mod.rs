@@ -334,8 +334,9 @@ pub(crate) fn response_text<'h>(
     let Some(value) = response_single(headers, name, action)? else {
         return Ok(None);
     };
-    let text = value
-        .to_str()
+    // UTF-8, not only the visible ASCII of `to_str`: a version id is any
+    // text, and one that is read as another is no longer the same id.
+    let text = std::str::from_utf8(value.as_bytes())
         .ok()
         .map(str::trim)
         .filter(|text| !text.is_empty())

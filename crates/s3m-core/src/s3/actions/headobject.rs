@@ -95,7 +95,8 @@ impl<'a> HeadObject<'a> {
 /// versions, or delete marker flags, describe no one object.
 fn answer_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>> {
     response_etag(headers, "HeadObject")?;
-    // Present, a version or a flag is one that can be read.
+    // Present, a version or a flag is one that can be read (a version id
+    // may be any UTF-8, which the map below keeps as it reads).
     response_text(headers, "x-amz-version-id", "HeadObject")?;
     response_text(headers, "x-amz-delete-marker", "HeadObject")?;
     let mut h: BTreeMap<String, String> = BTreeMap::new();
@@ -300,6 +301,28 @@ mod answer_tests {
         ensure!(answer.headers.get("x-amz-version-id").map(String::as_str) == Some("v1"));
         HeadObject::new("k", None).request(&s3).await?;
         marker.assert_async().await;
+        // A version id in UTF-8 is given as it reads, for a lookup of it to
+        // find it (sent as raw bytes: a mock would not send them).
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).await;
+                let _ = stream
+                    .write_all(
+                        "HTTP/1.1 200 OK\r\nx-amz-version-id: café\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        let answer = HeadObject::new("k", Some("café".into()))
+            .without_checksum()
+            .answer(&self::s3(endpoint))
+            .await?;
+        ensure!(answer.headers.get("x-amz-version-id").map(String::as_str) == Some("café"));
         plain.assert_async().await;
         Ok(())
     }
