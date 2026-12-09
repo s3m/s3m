@@ -240,6 +240,8 @@ fn display_text(text: &str) -> String {
 /// They are only shown: the upload is already stored when they arrive, so a value
 /// that isn't visible ASCII is shown as far as it can be read (see [`header_text`]),
 /// and never fails the upload.
+/// A header repeated with other values shows each of them, in their order and
+/// once, separated by `, `: the report does not pick one for the answer.
 pub(crate) fn upload_response_headers(headers: &HeaderMap) -> BTreeMap<&'static str, String> {
     let mut report = BTreeMap::new();
     for (header, label) in [
@@ -248,8 +250,15 @@ pub(crate) fn upload_response_headers(headers: &HeaderMap) -> BTreeMap<&'static 
         ("x-amz-expiration", "Expiration"),
         ("x-emc-previous-object-size", "Previous object size"),
     ] {
-        if let Some(value) = headers.get(header) {
-            report.insert(label, header_text(value));
+        let mut shown: Vec<String> = Vec::new();
+        for value in headers.get_all(header) {
+            let text = header_text(value);
+            if !shown.contains(&text) {
+                shown.push(text);
+            }
+        }
+        if !shown.is_empty() {
+            report.insert(label, shown.join(", "));
         }
     }
     report
@@ -741,6 +750,18 @@ mod tests {
             report.get("Expiration").map(String::as_str),
             Some("rule\\tone\\u{2028}ETag: \"forged\"")
         );
+
+        // A version id answered twice with other values is shown with both,
+        // not as if the answer had the first; the same one twice is one.
+        let mut headers = HeaderMap::new();
+        headers.append("x-amz-version-id", HeaderValue::from_static("v1"));
+        headers.append("x-amz-version-id", HeaderValue::from_static("v2"));
+        headers.append("x-amz-version-id", HeaderValue::from_static("v1"));
+        headers.append("x-amz-expiration", HeaderValue::from_static("e"));
+        headers.append("x-amz-expiration", HeaderValue::from_static("e"));
+        let report = upload_response_headers(&headers);
+        assert_eq!(report.get("Version ID").map(String::as_str), Some("v1, v2"));
+        assert_eq!(report.get("Expiration").map(String::as_str), Some("e"));
         Ok(())
     }
 
