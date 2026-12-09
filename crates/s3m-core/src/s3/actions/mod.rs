@@ -257,9 +257,10 @@ pub(crate) fn upload_response_headers(headers: &HeaderMap) -> BTreeMap<&'static 
 
 /// Append `segments` to the path of `url`, each one as it is. The URL
 /// parser takes a `.` or `..` segment as a move in the path and drops tabs
-/// and line breaks, so such a segment of a key would be sent, and signed, as
-/// another key (`dir/./file` as `dir/file`): it is refused instead, before
-/// any request.
+/// and line breaks, so such a segment would be sent, and signed, as another
+/// name (`dir/./file` as `dir/file`); and an empty segment cannot follow the
+/// root (`/file` would be `file`). It is refused instead, before any request.
+/// Only the bytes each push appends are looked at.
 ///
 /// # Errors
 /// Returns [`Error::Other`] when a segment cannot be sent as it is, or the
@@ -269,17 +270,25 @@ pub(crate) fn push_segments<'s>(
     segments: impl IntoIterator<Item = &'s str>,
 ) -> Result<()> {
     for segment in segments {
+        let before = url.path().len();
+        let root = url.path() == "/";
         url.path_segments_mut()
             .map_err(|e| Error::Other(format!("cannot be base: {e:#?}")))?
             .push(segment);
-        let sent = url
-            .path_segments()
-            .and_then(Iterator::last)
-            .map(|last| percent_encoding::percent_decode_str(last).decode_utf8_lossy());
+        // A push appends a separator (none after the root) and the segment,
+        // escaped; it never changes what was there.
+        let path = url.path();
+        let start = if root { 1 } else { before + 1 };
+        let separated = root || path.as_bytes().get(before) == Some(&b'/');
+        let sent = path
+            .get(start..)
+            .filter(|_| path.len() > before && separated)
+            .map(|appended| percent_encoding::percent_decode_str(appended).decode_utf8_lossy());
         if sent.as_deref() != Some(segment) {
             return Err(Error::Other(format!(
-                "a key with the path segment {segment:?} cannot be sent as it is: \
-                 `.` and `..` segments, tabs and line breaks would name another key"
+                "a path segment {segment:?} cannot be sent as it is: `.` and `..` \
+                 segments, tabs, line breaks and an empty first segment would name \
+                 another object"
             )));
         }
     }
@@ -532,6 +541,18 @@ mod tests {
         ] {
             assert_eq!(path(key).as_deref(), Ok(sent), "{key:?}");
         }
+        // Without a bucket in the path, a key that starts with `/` would be
+        // sent as the key without it.
+        let root = |key: &str| {
+            let mut url = Url::parse("http://bucket.h:9000/").map_err(|e| e.to_string())?;
+            push_segments(&mut url, key.split('/'))
+                .map(|()| url.path().to_string())
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(root("file").as_deref(), Ok("/file"));
+        assert_eq!(root("dir//file").as_deref(), Ok("/dir//file"));
+        assert!(root("/file").is_err());
+        assert!(root("").is_err());
         for key in [
             "dir/./file",
             "dir/../file",

@@ -151,6 +151,14 @@ impl<'a> Signature<'a> {
 
         let mut url = self.auth.endpoint()?;
 
+        // On an endpoint without a bucket in its path, a key that starts
+        // with `/` is the path from the root, as in the AWS example
+        // (`/test.txt`), and as it always was here.
+        let key = if url.path() == "/" {
+            key.strip_prefix('/').unwrap_or(key)
+        } else {
+            key
+        };
         crate::s3::actions::push_segments(&mut url, key.split('/'))?;
 
         let scope = format!(

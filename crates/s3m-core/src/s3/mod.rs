@@ -222,7 +222,20 @@ impl S3 {
     pub fn endpoint(&self) -> Result<Url> {
         let mut base = Self::base_url(&self.region.endpoint())?;
         if let Some(bucket) = &self.bucket {
-            base.set_path(&format!("{}/{bucket}", base.path().trim_end_matches('/')));
+            // One segment, as it is: never a bucket the URL parser would
+            // make another one of (`.`, `..`, a tab, a line break), nor a
+            // path of several.
+            if bucket.is_empty() || bucket.contains('/') {
+                return Err(crate::s3::error::Error::Other(format!(
+                    "the bucket name {bucket:?} cannot be sent as it is"
+                )));
+            }
+            base.path_segments_mut()
+                .map_err(|()| {
+                    crate::s3::error::Error::Other("the endpoint cannot have a path".into())
+                })?
+                .pop_if_empty();
+            actions::push_segments(&mut base, [bucket.as_str()])?;
         }
         Ok(base)
     }
@@ -256,6 +269,56 @@ mod strict_status_tests;
 mod tests {
     use super::*;
     use secrecy::SecretString;
+
+    /// The bucket is one segment, sent as it is, under any endpoint path, or
+    /// refused: never a bucket the URL would make another one of (#113).
+    #[test]
+    fn a_bucket_is_sent_as_it_is_or_refused() {
+        let path = |endpoint: &str, bucket: &str| {
+            S3::new(
+                &Credentials::new("a", &SecretString::new("b".into())),
+                &Region::custom("r", endpoint),
+                Some(bucket.to_string()),
+                false,
+            )
+            .endpoint()
+            .map(|url| url.path().to_string())
+            .map_err(|e| e.to_string())
+        };
+        for (endpoint, bucket, sent) in [
+            ("http://h:9000", "bucket", "/bucket"),
+            ("http://h:9000/", "bucket", "/bucket"),
+            ("http://h:9000/prefix", "bucket", "/prefix/bucket"),
+            ("http://h:9000/prefix/", "bucket", "/prefix/bucket"),
+            ("http://h:9000", "my.bucket-1", "/my.bucket-1"),
+            ("http://h:9000", "my%20b", "/my%2520b"),
+            ("http://h:9000", "a\\b", "/a%5Cb"),
+        ] {
+            assert_eq!(
+                path(endpoint, bucket).as_deref(),
+                Ok(sent),
+                "{endpoint} {bucket:?}"
+            );
+        }
+        for (endpoint, bucket) in [
+            ("http://h:9000", "myb\t"),
+            ("http://h:9000", "myb\n"),
+            ("http://h:9000", "my\rb"),
+            ("http://h:9000", "."),
+            ("http://h:9000/prefix", ".."),
+            ("http://h:9000", "a/../b"),
+            ("http://h:9000", "a/b"),
+            ("http://h:9000", ""),
+        ] {
+            let answer = path(endpoint, bucket);
+            assert!(
+                answer
+                    .as_ref()
+                    .is_err_and(|err| err.contains("cannot be sent as it is")),
+                "{endpoint} {bucket:?}: {answer:?}"
+            );
+        }
+    }
 
     #[test]
     fn test_s3() {

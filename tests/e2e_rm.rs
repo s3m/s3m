@@ -555,6 +555,20 @@ fn test_rm_a_key_that_cannot_be_sent_as_it_is_sends_nothing() {
             assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
         }
     }
+    // The bucket too: `myb<TAB>` would be sent as `myb`.
+    for args in [
+        vec!["rm", "s3/myb\t/file"],
+        vec!["rm", "-b", "s3/myb\n"],
+        vec!["rm", "s3/my\rb/file", "--version-id", "v1"],
+    ] {
+        let out = run_against(&server, &args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("cannot be sent as it is"),
+            "{args:?}: {stderr}"
+        );
+    }
     for mock in none {
         mock.assert();
     }
