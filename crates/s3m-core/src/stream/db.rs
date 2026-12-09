@@ -168,20 +168,28 @@ impl Db {
         let old_dir = Self::state_dir(path, checksum);
         let host: String = s3.hash().chars().take(8).collect();
         let old_key = format!("{host} {key} {mtime}");
-        if let Some(storage) = legacy::open_for_key(&old_dir, &old_key)? {
+        // A client without a bucket never had a pre-v2 state of its own that
+        // the key can tell from another's (see `legacy::may_have_started`):
+        // it does not look.
+        let legacy = if s3.bucket().is_some() {
+            legacy::open_for_key(&old_dir, &old_key)?
+        } else {
+            None
+        };
+        if let Some(storage) = legacy {
             let metadata = state::load_metadata(&old_dir).ok();
             let owners = legacy::unfinished_owners(&storage, metadata.as_ref())?;
             if owners.contains(&old_key) {
-                ensure!(
-                    owners.len() == 1,
-                    "{}: {}",
-                    old_dir.display(),
-                    legacy::SHARED
-                );
                 // Not by a client the key cannot tell from the one that
                 // started it (#115): the upload is kept as it is, and this
-                // one starts on its own.
+                // one starts on its own, whoever else shares the state.
                 if legacy::may_have_started(metadata.as_ref(), &old_key, s3) {
+                    ensure!(
+                        owners.len() == 1,
+                        "{}: {}",
+                        old_dir.display(),
+                        legacy::SHARED
+                    );
                     return Ok(Self {
                         storage,
                         key: old_key,

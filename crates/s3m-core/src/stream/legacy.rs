@@ -70,6 +70,16 @@ pub(crate) fn may_have_started(
         .is_none_or(|metadata| metadata.bucket == bucket)
 }
 
+/// Whether the metadata of a pre-v2 state says that `s3` started the upload
+/// of `key`: it names the key with the bucket of `s3`. Only then is the
+/// state removed when the server says the upload is gone, or the upload
+/// aborted; without it, the answer may be of another route.
+pub(crate) fn started_by(metadata: Option<&StreamMetadata>, key: &str, s3: &crate::s3::S3) -> bool {
+    s3.bucket().is_some_and(|bucket| {
+        metadata.is_some_and(|metadata| metadata.db_key == key && metadata.bucket == bucket)
+    })
+}
+
 pub(super) fn is_complete(db: &sled::Db, key: &str) -> sled::Result<bool> {
     Ok(db.contains_key(format!("etag {key}"))? && !db.contains_key(format!("abort {key}"))?)
 }

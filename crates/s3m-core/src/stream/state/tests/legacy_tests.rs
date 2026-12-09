@@ -281,3 +281,57 @@ fn a_legacy_upload_is_taken_up_only_with_the_bucket_it_was_started_with() {
     ));
     assert_eq!(legacy.upload_id().unwrap().as_deref(), Some("uid-2"));
 }
+
+/// Without its metadata (or with the metadata of another upload), a pre-v2
+/// state is still taken up by a client with a bucket, but nothing says it
+/// started it: an answer that the upload is gone does not remove it, and it
+/// is not aborted (#115). A client without a bucket starts on its own even
+/// where the state is shared by several uploads.
+#[test]
+fn a_legacy_upload_is_removed_only_by_the_client_its_metadata_names() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    std::fs::remove_file(f.dir().join(STATE_FILE)).unwrap();
+    let own = f.put("key", 2).unwrap();
+    assert_eq!(own.upload_id().unwrap().as_deref(), Some("uid-2"));
+    assert!(!crate::stream::upload_multipart::started_here(&f.s3, &own));
+    drop(own);
+    wait_for_state_lock(&f.dir());
+
+    // Two uploads in progress share the state: a named client is told so,
+    // one without a bucket starts on its own.
+    f.multipart("key", 3, false, false);
+    f.multipart("other", 3, false, false);
+    let region = "us-west-1".parse::<Region>().unwrap();
+    let bucketless = S3::new(
+        &Credentials::new(
+            "AKIAIOSFODNN7EXAMPLE",
+            &SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+        ),
+        &Region::custom("us-west-1", format!("{}bucket", region.endpoint())),
+        None,
+        false,
+    );
+    let fresh = Db::new(&bucketless, "key", &f.hash, 3, f.home.path()).unwrap();
+    assert_eq!(fresh.upload_id().unwrap(), None);
+    assert_ne!(fresh.path(), f.dir());
+    drop(fresh);
+    // Nor does it take the ETag of an upload that is done there.
+    f.multipart("done", 4, false, true);
+    let done = Db::new(&bucketless, "done", &f.hash, 4, f.home.path()).unwrap();
+    assert_eq!(done.cached_etag().unwrap(), None);
+    drop(done);
+    let Err(shared) = f.put("key", 3) else {
+        panic!("a shared state was taken up");
+    };
+    assert!(shared.to_string().contains(legacy::SHARED), "{shared}");
+
+    // The metadata names another upload, which is done: nothing says this
+    // one is the client's.
+    let f = Fixture::new();
+    f.multipart("key", 1, false, false);
+    f.multipart("other", 1, false, true);
+    let own = f.put("key", 1).unwrap();
+    assert_eq!(own.upload_id().unwrap().as_deref(), Some("uid-1"));
+    assert!(!crate::stream::upload_multipart::started_here(&f.s3, &own));
+}

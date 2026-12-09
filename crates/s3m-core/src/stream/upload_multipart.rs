@@ -872,7 +872,7 @@ pub(crate) fn started_here(s3: &S3, db: &Db) -> bool {
     } else {
         // The hash cannot tell an endpoint from the start of a bucket.
         s3.hash().get(..8) == Some(host)
-            && crate::stream::legacy::may_have_started(
+            && crate::stream::legacy::started_by(
                 crate::stream::state::load_metadata(db.path()).ok().as_ref(),
                 db.state_key(),
                 s3,
@@ -3060,7 +3060,10 @@ mod tests {
         let path = dir.path().join("old");
         std::fs::create_dir(&path).unwrap();
         let legacy = Db::open_existing(&path, format!("{} key 1", &s3.hash()[..8])).unwrap();
-        assert!(super::started_here(&s3, &legacy));
+        // A pre-v2 key without the metadata that names it says nothing of
+        // the route (#115): not even the keys it hashes are evidence (see
+        // `legacy_tests` for one that has it).
+        assert!(!super::started_here(&s3, &legacy));
         assert!(!super::started_here(&rotated, &legacy));
     }
 
