@@ -10,24 +10,9 @@ test-unit:
   cargo test -p s3m-core --test without_proxy_env
   just one-crypto
 
-# One crypto library: what s3m builds, for each platform it ships for, takes
-# its digests, HMACs and TLS from aws-lc-rs, and has no ring in it (#110).
+# One crypto library: no ring in what s3m builds, on any target (#110).
 one-crypto:
-  #!/usr/bin/env bash
-  set -euo pipefail
-  for target in x86_64-unknown-linux-gnu x86_64-unknown-freebsd aarch64-apple-darwin x86_64-pc-windows-msvc; do
-    if tree=$(cargo tree --locked -q -e normal -i ring --target "$target" 2>&1); then
-      if [[ -n "$tree" ]]; then
-        echo "ring is built for $target:"
-        echo "$tree"
-        exit 1
-      fi
-    elif ! grep -q "did not match any packages" <<<"$tree"; then
-      echo "$tree"
-      exit 1
-    fi
-  done
-  echo "one crypto library on every platform"
+  ./scripts/one-crypto.sh
 
 # Start RustFS container with Podman for integration tests
 container:

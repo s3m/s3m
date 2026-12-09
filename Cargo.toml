@@ -109,7 +109,7 @@ md5 = "0.8"
 mockito = "1.7.2"
 # These response fixtures need byte-valued headers.
 wiremock = "0.6"
-aws-lc-rs = "1.19"
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 rkyv = { version = "0.8", features = ["bytecheck"] }
 testcontainers = "0.28"
 tokio-util = { version = "0.7", features = ["codec"] }

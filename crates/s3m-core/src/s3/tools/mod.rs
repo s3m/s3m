@@ -25,9 +25,12 @@ pub fn default_concurrency() -> usize {
         .max(1)
 }
 
+/// The SHA-256 of `input`.
 #[must_use]
-pub fn sha256_digest(input: impl AsRef<[u8]>) -> digest::Digest {
-    digest::digest(&digest::SHA256, input.as_ref())
+pub fn sha256_digest(input: impl AsRef<[u8]>) -> [u8; 32] {
+    let mut out = [0; 32];
+    out.copy_from_slice(digest::digest(&digest::SHA256, input.as_ref()).as_ref());
+    out
 }
 
 #[must_use]
@@ -36,10 +39,13 @@ pub fn base64_md5(input: impl AsRef<[u8]>) -> String {
     Base64::encode_string(md5_digest.as_ref())
 }
 
+/// The HMAC-SHA256 of `msg` under `key`.
 #[must_use]
-pub fn sha256_hmac(key: &[u8], msg: &[u8]) -> hmac::Tag {
+pub fn sha256_hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     let s_key = hmac::Key::new(hmac::HMAC_SHA256, key);
-    hmac::sign(&s_key, msg)
+    let mut out = [0; 32];
+    out.copy_from_slice(hmac::sign(&s_key, msg).as_ref());
+    out
 }
 
 #[must_use]
@@ -183,7 +189,8 @@ mod tests {
 
     #[test]
     fn test_sha256_digest() {
-        let digest = sha256_digest(b"hello world");
+        // Plain bytes: no crypto library's type in the API (#110).
+        let digest: [u8; 32] = sha256_digest(b"hello world");
         assert_eq!(
             write_hex_bytes(digest.as_ref()),
             "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
@@ -200,7 +207,7 @@ mod tests {
     fn test_sha256_hmac() {
         let key = b"key";
         let msg = b"The quick brown fox jumps over the lazy dog";
-        let tag = sha256_hmac(key, msg);
+        let tag: [u8; 32] = sha256_hmac(key, msg);
         assert_eq!(
             write_hex_bytes(tag.as_ref()),
             "f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8"

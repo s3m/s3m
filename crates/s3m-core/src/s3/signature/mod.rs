@@ -6,7 +6,6 @@ use crate::{
     s3::S3,
     s3::tools::{sha256_digest, sha256_hmac, write_hex_bytes},
 };
-use aws_lc_rs::hmac;
 use base64ct::{Base64, Encoding};
 use jiff::Timestamp;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, utf8_percent_encode};
@@ -321,7 +320,7 @@ fn signed_headers(headers: &BTreeMap<String, String>) -> String {
     signed
 }
 
-fn signature_key(secret_access_key: &str, date: &str, region: &str, service: &str) -> hmac::Tag {
+fn signature_key(secret_access_key: &str, date: &str, region: &str, service: &str) -> [u8; 32] {
     let k_date = sha256_hmac(
         format!("AWS4{secret_access_key}").as_bytes(),
         date.as_bytes(),

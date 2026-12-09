@@ -182,6 +182,11 @@ under `s3m_core::s3::actions`, returning `ObjectLockConfiguration` / `ObjectRete
 
 `Error::is_redirect()` is an additive helper for detecting a 3xx S3 response.
 
+`s3::tools::sha256_digest` and `s3::tools::sha256_hmac` return `[u8; 32]`
+instead of `ring::digest::Digest` and `ring::hmac::Tag` (s3m-core no longer
+depends on `ring`). Code that only calls `.as_ref()` on the result is
+unaffected; code that names those types takes the array instead.
+
 These changes are source-breaking only for code that builds the affected structs
 with a struct literal (compiler error E0063, missing fields) or takes one apart
 with a pattern that names every field (E0027; end the pattern with `..`):
