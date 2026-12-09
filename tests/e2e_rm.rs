@@ -631,3 +631,133 @@ fn test_rm_partial_delete_failure_names_failed_keys_and_stops() {
     first.assert();
     second.assert();
 }
+
+/// `rm --version-id` looks the version up before deleting it, because a
+/// delete of a version the key does not have is answered with success and
+/// removes nothing (#109).
+mod delete_version {
+    use super::*;
+
+    fn version(id: &str) -> Matcher {
+        Matcher::UrlEncoded("versionId".into(), id.into())
+    }
+
+    fn head(server: &mut Server, status: usize) -> mockito::Mock {
+        server
+            .mock("HEAD", "/bucket/dir/file.iso")
+            .match_query(version("v1"))
+            .with_status(status)
+            .with_header("content-length", "3")
+            .expect(1)
+            .create()
+    }
+
+    fn delete(server: &mut Server, marker: bool, expect: usize) -> mockito::Mock {
+        let mut mock = server
+            .mock("DELETE", "/bucket/dir/file.iso")
+            .match_query(version("v1"))
+            .with_status(204)
+            .with_header("x-amz-version-id", "v1");
+        if marker {
+            mock = mock.with_header("x-amz-delete-marker", "true");
+        }
+        mock.expect(expect).create()
+    }
+
+    fn rm(server: &Server) -> Output {
+        run_against(
+            server,
+            &["rm", "s3/bucket/dir/file.iso", "--version-id", "v1"],
+        )
+    }
+
+    #[test]
+    fn a_version_the_key_does_not_have_is_not_reported_deleted() {
+        let mut server = Server::new();
+        let head = head(&mut server, 404);
+        let delete = delete(&mut server, false, 0);
+        let out = rm(&server);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("dir/file.iso: no version v1 of this key; nothing deleted"),
+            "{stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+        head.assert();
+        delete.assert();
+    }
+
+    #[test]
+    fn a_version_that_is_there_is_deleted() {
+        let mut server = Server::new();
+        let head = head(&mut server, 200);
+        let delete = delete(&mut server, false, 1);
+        let out = rm(&server);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "dir/file.iso: deleted version v1\n"
+        );
+        head.assert();
+        delete.assert();
+    }
+
+    #[test]
+    fn a_delete_marker_is_deleted_as_one() {
+        let mut server = Server::new();
+        let head = head(&mut server, 405);
+        let delete = delete(&mut server, true, 1);
+        let out = rm(&server);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "dir/file.iso: deleted delete marker v1\n"
+        );
+        head.assert();
+        delete.assert();
+    }
+
+    #[test]
+    fn a_version_that_cannot_be_looked_up_is_not_confirmed() {
+        let mut server = Server::new();
+        let head = head(&mut server, 403);
+        let delete = delete(&mut server, false, 1);
+        let out = rm(&server);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "dir/file.iso: delete of version v1 sent; not confirmed (the version could not be looked up)\n"
+        );
+        head.assert();
+        delete.assert();
+    }
+
+    #[test]
+    fn a_failed_lookup_deletes_nothing() {
+        let mut server = Server::new();
+        let head = head(&mut server, 400);
+        let delete = delete(&mut server, false, 0);
+        let out = rm(&server);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("could not look up version v1; nothing deleted"),
+            "{stderr}"
+        );
+        head.assert();
+        delete.assert();
+    }
+}

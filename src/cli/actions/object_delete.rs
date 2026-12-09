@@ -57,12 +57,19 @@ pub async fn handle(s3: &S3, action: Action) -> Result<()> {
 
             if count_delete_targets(&targets) <= 1 {
                 let (target_s3, target_key) = single_delete_target(s3, &key, &targets)?;
+                let found = match version_id.as_deref() {
+                    Some(version) => Some(look_up_version(target_s3, target_key, version).await?),
+                    None => None,
+                };
                 let output = actions::DeleteObject::new(target_key)
                     .version_id(version_id.clone())
                     .bypass_governance(bypass_governance)
                     .request(target_s3)
                     .await?;
-                report_single_delete(target_key, version_id.as_deref(), &output);
+                println!(
+                    "{}",
+                    single_delete_message(target_key, version_id.as_deref(), found, &output)
+                );
             } else {
                 delete_groups(&targets, bypass_governance).await?;
             }
@@ -272,25 +279,72 @@ fn single_delete_target<'a>(
     Ok((fallback_s3, fallback_key))
 }
 
-/// Report the outcome of a single-object delete, making it clear when a
-/// versioned bucket only inserted a delete marker (data retained) rather than
-/// removing the object.
-fn report_single_delete(
+/// What a lookup of a version said before it was deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum VersionLookup {
+    /// The key has the version.
+    Found,
+    /// The version could not be looked up (no permission to): its delete
+    /// was sent, but nothing confirms it removed anything.
+    Unconfirmed,
+}
+
+/// Look up `version` of `key` before deleting it. S3 answers a
+/// `DeleteObject` with a `versionId` with success also when the key has no
+/// such version, and removes nothing
+/// (<https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html>;
+/// Backblaze B2 does the same), so the answer to the delete cannot tell a
+/// removed version from a typo. A `HeadObject` of the version can: 404 is no
+/// such version, and 405 is a version that is a delete marker
+/// (<https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>).
+///
+/// # Errors
+/// Returns an error, and nothing is deleted, when the key has no such
+/// version or the lookup fails otherwise.
+async fn look_up_version(s3: &S3, key: &str, version: &str) -> Result<VersionLookup> {
+    match actions::HeadObject::new(key, Some(version.to_string()))
+        .request(s3)
+        .await
+    {
+        Ok(_) => Ok(VersionLookup::Found),
+        Err(err) => match err.status() {
+            Some(405) => Ok(VersionLookup::Found),
+            Some(404) => Err(anyhow!(
+                "{key}: no version {version} of this key; nothing deleted"
+            )),
+            Some(403) => Ok(VersionLookup::Unconfirmed),
+            _ => Err(anyhow::Error::new(err).context(format!(
+                "{key}: could not look up version {version}; nothing deleted"
+            ))),
+        },
+    }
+}
+
+/// The outcome of a single-object delete, making it clear when a versioned
+/// bucket only inserted a delete marker (data retained) rather than removing
+/// the object. With a version id, `x-amz-delete-marker` tells that the
+/// version removed was itself a delete marker.
+fn single_delete_message(
     key: &str,
     requested_version: Option<&str>,
+    lookup: Option<VersionLookup>,
     output: &actions::DeleteObjectOutput,
-) {
-    if output.delete_marker {
-        match &output.version_id {
-            Some(v) => println!(
-                "{key}: delete marker created (version {v}); existing versions are retained"
-            ),
-            None => println!("{key}: delete marker created; existing versions are retained"),
-        }
-    } else if let Some(v) = requested_version {
-        println!("{key}: deleted version {v}");
-    } else {
-        println!("{key}: deleted");
+) -> String {
+    match (requested_version, lookup) {
+        (Some(v), Some(VersionLookup::Unconfirmed)) => format!(
+            "{key}: delete of version {v} sent; not confirmed (the version could not be looked up)"
+        ),
+        (Some(v), _) if output.delete_marker => format!("{key}: deleted delete marker {v}"),
+        (Some(v), _) => format!("{key}: deleted version {v}"),
+        (None, _) if output.delete_marker => match &output.version_id {
+            Some(v) => {
+                format!(
+                    "{key}: delete marker created (version {v}); existing versions are retained"
+                )
+            }
+            None => format!("{key}: delete marker created; existing versions are retained"),
+        },
+        (None, _) => format!("{key}: deleted"),
     }
 }
 

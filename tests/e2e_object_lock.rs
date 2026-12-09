@@ -446,6 +446,67 @@ async fn test_e2e_delete_marker_reporting() {
     );
 }
 
+/// `rm --version-id` deletes a version only through the key that has it, and
+/// says so; a version the key does not have is refused, not reported deleted
+/// (#109). A delete marker is deleted as one.
+#[tokio::test]
+async fn test_e2e_rm_version_id_needs_the_key_of_the_version() {
+    let rustfs = RustFSContext::get_or_start().await;
+    let owned = OwnedBucket::new(&rustfs, "e2e-rm-version");
+    let bucket = owned.name.as_str();
+    let cb = run_s3m_with_rustfs(&rustfs, &["cb", "--object-lock", &format!("s3/{}", bucket)]);
+    assert!(cb.status.success(), "{:?}", cb);
+
+    let file = create_test_file_with_content(512, "VERSION_");
+    let uri = format!("s3/{}/dir/file.iso", bucket);
+    let upload = run_s3m_with_rustfs(&rustfs, &[file.path().to_str().unwrap(), &uri]);
+    assert!(upload.status.success(), "{:?}", upload);
+    let vid = version_id_from(&upload.stdout);
+
+    // Another key: refused, and the version stays.
+    let wrong = run_s3m_with_rustfs(
+        &rustfs,
+        &["rm", &format!("s3/{}/KiB", bucket), "--version-id", &vid],
+    );
+    assert_eq!(wrong.status.code(), Some(1), "{:?}", wrong);
+    assert!(
+        String::from_utf8_lossy(&wrong.stderr).contains("nothing deleted"),
+        "{:?}",
+        wrong
+    );
+
+    // A keyed delete hides it behind a delete marker, which is a version too.
+    let hidden = run_s3m_with_rustfs(&rustfs, &["rm", &uri]);
+    assert!(hidden.status.success(), "{:?}", hidden);
+    let hidden_out = String::from_utf8_lossy(&hidden.stdout);
+    let marker = hidden_out
+        .split_once("(version ")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .map(|(id, _)| id.to_string())
+        .expect("the delete marker's version");
+    let unmarked = run_s3m_with_rustfs(&rustfs, &["rm", &uri, "--version-id", &marker]);
+    assert!(unmarked.status.success(), "{:?}", unmarked);
+    assert_eq!(
+        String::from_utf8_lossy(&unmarked.stdout),
+        format!("dir/file.iso: deleted delete marker {marker}\n")
+    );
+
+    // The right key: deleted, and then there is no such version any more.
+    let deleted = run_s3m_with_rustfs(&rustfs, &["rm", &uri, "--version-id", &vid]);
+    assert!(deleted.status.success(), "{:?}", deleted);
+    assert_eq!(
+        String::from_utf8_lossy(&deleted.stdout),
+        format!("dir/file.iso: deleted version {vid}\n")
+    );
+    let again = run_s3m_with_rustfs(&rustfs, &["rm", &uri, "--version-id", &vid]);
+    assert_eq!(again.status.code(), Some(1), "{:?}", again);
+    assert!(
+        String::from_utf8_lossy(&again.stderr).contains("no version"),
+        "{:?}",
+        again
+    );
+}
+
 #[tokio::test]
 async fn test_e2e_object_lock_per_object_legal_hold() {
     let rustfs = RustFSContext::get_or_start().await;
