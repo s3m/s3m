@@ -6,6 +6,12 @@ use std::net::TcpListener;
 /// Answer one request on a loopback socket with `head` and then `body`,
 /// and give the address.
 fn answer_once(head: String, body: Vec<u8>) -> Result<String> {
+    answer_and_hold(head, body, std::time::Duration::ZERO)
+}
+
+/// [`answer_once`], and then keep the connection open for `hold` without
+/// sending anything more: a reader that waits for the end waits that long.
+fn answer_and_hold(head: String, body: Vec<u8>, hold: std::time::Duration) -> Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let addr = listener.local_addr()?;
     std::thread::spawn(move || {
@@ -14,6 +20,7 @@ fn answer_once(head: String, body: Vec<u8>) -> Result<String> {
             let _ = std::io::Read::read(&mut stream, &mut request);
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(&body);
+            std::thread::sleep(hold);
         }
     });
     Ok(format!("http://{addr}/"))
@@ -197,42 +204,72 @@ async fn an_acl_is_read_up_to_its_limit() -> Result<()> {
     }
 }
 
-/// An error document in a 200 completion has the error budget: one longer than
-/// it keeps its status and code-less note, and its text is not kept.
+/// A completion, which a 200 can answer with an `<Error>` in it, is read up to
+/// the error budget: its result is a few KiB, with the blanks S3 sends to keep
+/// the connection open while it works. A longer one is refused as soon as its
+/// declared length or its bytes pass it, while the server still holds the
+/// connection, and nothing of it is parsed.
 #[tokio::test]
-async fn an_embedded_error_longer_than_its_limit_is_not_kept() -> Result<()> {
+async fn a_completion_is_read_up_to_the_error_limit() -> Result<()> {
     use crate::s3::actions::{CompleteMultipartUpload, Part};
-    use std::collections::BTreeMap;
+    use std::{collections::BTreeMap, time::Duration};
 
-    let message = "x".repeat(super::ERROR_LIMIT);
-    let body = format!("<Error><Code>InternalError</Code><Message>{message}</Message></Error>");
+    let complete = |url: String| async move {
+        let s3 = loopback_s3(url.trim_end_matches('/').to_string());
+        let parts = BTreeMap::from([(
+            1,
+            Part {
+                etag: "\"e\"".to_string(),
+                number: 1,
+                checksum: None,
+            },
+        )]);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            CompleteMultipartUpload::new("key", "uid", parts, None).request(&s3),
+        )
+        .await
+    };
+    let refused = |answer: &std::result::Result<
+        crate::s3::error::Result<crate::s3::responses::CompleteMultipartUploadResult>,
+        tokio::time::error::Elapsed,
+    >| {
+        matches!(answer, Ok(Err(crate::s3::Error::Other(message))) if message.contains("longer than"))
+    };
+    let hold = Duration::from_secs(60);
+
+    // Declared longer, and not sent: refused at once.
+    let error = format!(
+        "<Error><Code>InternalError</Code><Message>{}</Message></Error>",
+        "x".repeat(super::ERROR_LIMIT)
+    );
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n", error.len());
+    let answer = complete(answer_and_hold(head, Vec::new(), hold)?).await;
+    ensure!(refused(&answer), "declared: {answer:?}");
+
+    // Sent without a length, longer than the budget: refused when it passes.
+    let mut body = Vec::new();
+    for chunk in error.as_bytes().chunks(1000) {
+        body.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        body.extend_from_slice(chunk);
+        body.extend_from_slice(b"\r\n");
+    }
+    let head = "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n".to_string();
+    let answer = complete(answer_and_hold(head, body, hold)?).await;
+    ensure!(refused(&answer), "sent: {answer:?}");
+
+    // A result after the blanks of a long wait is read.
+    let result = format!(
+        "{}<CompleteMultipartUploadResult><Bucket>bucket</Bucket><Key>key</Key><ETag>\"e-1\"</ETag></CompleteMultipartUploadResult>",
+        " ".repeat(64 << 10)
+    );
     let head = format!(
         "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        body.len()
+        result.len()
     );
-    let url = answer_once(head, body.into_bytes())?;
-    let s3 = loopback_s3(url.trim_end_matches('/').to_string());
-    let parts = BTreeMap::from([(
-        1,
-        Part {
-            etag: "\"e\"".to_string(),
-            number: 1,
-            checksum: None,
-        },
-    )]);
-    match CompleteMultipartUpload::new("key", "uid", parts, None)
-        .request(&s3)
-        .await
-    {
-        Err(crate::s3::Error::Api(api))
-            if api.status == 200
-                && api.details.len() < 4096
-                && api.details.contains("not read") =>
-        {
-            Ok(())
-        }
-        other => bail!("expected the long error document to be left out, got {other:?}"),
-    }
+    let read = complete(answer_once(head, result.into_bytes())?).await??;
+    ensure!(read.key == "key" && read.e_tag == "\"e-1\"");
+    Ok(())
 }
 
 /// A bucket list has its own limit, above the one of other XML answers:

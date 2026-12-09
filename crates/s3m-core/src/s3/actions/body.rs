@@ -14,6 +14,12 @@ pub(crate) const XML_LIMIT: usize = 32 << 20;
 /// `max-buckets` asks: this is over a million buckets.
 pub(crate) const BUCKETS_LIMIT: usize = 256 << 20;
 
+/// The most bytes of a successful `CompleteMultipartUpload` answer that are
+/// read: its result is a few KiB, with the blanks S3 sends to keep the
+/// connection open while it works, and it may be an `<Error>` document, which
+/// has the error budget.
+pub(crate) const COMPLETION_LIMIT: usize = ERROR_LIMIT;
+
 /// The most bytes of an ACL that are read: one has at most 100 grants.
 pub(crate) const ACL_LIMIT: usize = 1 << 20;
 

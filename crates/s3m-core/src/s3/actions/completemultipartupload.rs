@@ -204,7 +204,7 @@ impl<'a> CompleteMultipartUpload<'a> {
         if response.status().is_success() {
             let status = response.status();
             let headers = response.headers().clone();
-            let body = body::text_within(response, body::XML_LIMIT).await?;
+            let body = body::text_within(response, body::COMPLETION_LIMIT).await?;
 
             // S3 can answer 200 OK and still fail the upload, with an <Error> document
             // in the body (the response is only sent once processing finished).
