@@ -2,6 +2,9 @@ use serde::Deserialize;
 use serde::de::{Deserializer, Error};
 use std::collections::BTreeMap;
 
+mod element;
+pub use element::Element;
+
 /// # Errors
 ///
 /// Will return `Err` if can't deserialize
@@ -17,38 +20,6 @@ where
             "got {other}, but expected `true` or `false`"
         ))),
     }
-}
-
-/// One element, whatever is in it: its text, if it has any.
-#[derive(Deserialize)]
-struct TextElement {
-    #[serde(rename = "$text", default)]
-    text: Option<String>,
-}
-
-/// The text of an element given once, or `None` when it is given more than
-/// once: a malformed element read this way (with elements inside, given twice)
-/// must not make the whole answer unreadable.
-fn lenient_text<'de, D>(d: D) -> Result<Option<String>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    let mut elements = Vec::<TextElement>::deserialize(d)?;
-    Ok(if elements.len() == 1 {
-        elements.pop().and_then(|one| one.text)
-    } else {
-        None
-    })
-}
-
-/// A count, or `None` unless it is given once and its text is a number: a
-/// malformed count (empty, not a number, with elements inside, given twice)
-/// must not make the whole answer unreadable.
-fn lenient_count<'de, D>(d: D) -> Result<Option<u64>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Ok(lenient_text(d)?.and_then(|text| text.trim().parse().ok()))
 }
 
 /// Owner information for the object
@@ -137,24 +108,23 @@ pub struct ListBucketResult {
     #[serde(
         rename = "ContinuationToken",
         default,
-        deserialize_with = "lenient_text"
+        deserialize_with = "element::text"
     )]
-    /// The continuation token of the request, as the page echoes it, or `None`
-    /// when it does not (or gives it more than once). A caller that walks the
-    /// pages checks it, to know that a page answers the request it sent.
+    /// The continuation token of the request, as the page echoes it. A caller
+    /// that walks the pages checks it, to know that a page answers the request
+    /// it sent; a malformed echo is not an absent one.
     /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html>
-    pub continuation_token: Option<String>,
-    #[serde(rename = "StartAfter", default, deserialize_with = "lenient_text")]
-    /// The `start-after` of the request, as the page echoes it, or `None`.
-    pub start_after: Option<String>,
-    #[serde(rename = "KeyCount", default, deserialize_with = "lenient_count")]
+    pub continuation_token: Element<String>,
+    #[serde(rename = "StartAfter", default, deserialize_with = "element::text")]
+    /// The `start-after` of the request, as the page echoes it.
+    pub start_after: Element<String>,
+    #[serde(rename = "KeyCount", default, deserialize_with = "element::count")]
     /// How many keys the page says it returns (`Contents` and `CommonPrefixes`
-    /// together), or `None` when the server leaves it out or it is not a
-    /// number (the page is still read). `contents` is empty
-    /// both on an empty page and on one whose entries were not read: a caller
-    /// that acts on absence checks this count against what it got.
+    /// together). `contents` is empty both on an empty page and on one whose
+    /// entries were not read: a caller that acts on absence checks this count
+    /// against what it got. A malformed count leaves the page readable.
     /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html>
-    pub key_count: Option<u64>,
+    pub key_count: Element<u64>,
     #[serde(rename = "Contents", default)]
     /// Metadata about each object returned.
     pub contents: Vec<Object>,
@@ -631,7 +601,7 @@ NextContinuationToken: null
         let parsed: ListBucketResult = quick_xml::de::from_str(xml).unwrap();
         assert_eq!(parsed.prefix, "");
         assert!(parsed.contents.is_empty());
-        assert_eq!(parsed.key_count, Some(0));
+        assert_eq!(parsed.key_count, Element::Value(0));
     }
 
     // <https://github.com/s3m/s3m/issues/105>: a page gives its KeyCount, so a
@@ -647,18 +617,19 @@ NextContinuationToken: null
         let both = page(
             "<KeyCount>2</KeyCount><Contents><Key>a</Key><Size>1</Size><LastModified>2026-12-09T00:00:00.000Z</LastModified></Contents><CommonPrefixes><Prefix>d/</Prefix></CommonPrefixes>",
         );
-        assert_eq!(both.key_count, Some(2));
+        assert_eq!(both.key_count, Element::Value(2));
         assert_eq!(both.contents.len(), 1);
         assert_eq!(both.common_prefixes.map(|prefixes| prefixes.len()), Some(1));
 
         // Entries the decoder does not know are not read; the count still tells.
         let unread = page("<KeyCount>1</KeyCount><Entry><Key>a</Key></Entry>");
-        assert_eq!(unread.key_count, Some(1));
+        assert_eq!(unread.key_count, Element::Value(1));
         assert!(unread.contents.is_empty());
 
-        assert_eq!(page("").key_count, None);
+        assert_eq!(page("").key_count, Element::Absent);
 
-        // A malformed count is no count, and the page is still read.
+        // A malformed count is malformed, not absent, and the page is still
+        // read.
         for malformed in [
             "<KeyCount/>",
             "<KeyCount></KeyCount>",
@@ -670,10 +641,13 @@ NextContinuationToken: null
             let read = page(&format!(
                 "{malformed}<Contents><Key>a</Key><Size>1</Size><LastModified>2026-12-09T00:00:00.000Z</LastModified></Contents>"
             ));
-            assert_eq!(read.key_count, None, "{malformed}");
+            assert_eq!(read.key_count, Element::Malformed, "{malformed}");
             assert_eq!(read.contents.len(), 1, "{malformed}");
         }
-        assert_eq!(page("<KeyCount> 3 </KeyCount>").key_count, Some(3));
+        assert_eq!(
+            page("<KeyCount> 3 </KeyCount>").key_count,
+            Element::Value(3)
+        );
     }
 
     // <https://github.com/s3m/s3m/issues/108>: a page echoes the cursor of its
@@ -688,25 +662,31 @@ NextContinuationToken: null
         };
         let echoed =
             page("<ContinuationToken>tok/1+=</ContinuationToken><StartAfter>heads/1</StartAfter>");
-        assert_eq!(echoed.continuation_token.as_deref(), Some("tok/1+="));
-        assert_eq!(echoed.start_after.as_deref(), Some("heads/1"));
+        assert_eq!(
+            echoed.continuation_token,
+            Element::Value("tok/1+=".to_string())
+        );
+        assert_eq!(echoed.start_after, Element::Value("heads/1".to_string()));
         assert_eq!(echoed.contents.len(), 1);
 
         let none = page("");
-        assert_eq!(none.continuation_token, None);
-        assert_eq!(none.start_after, None);
+        assert_eq!(none.continuation_token, Element::Absent);
+        assert_eq!(none.start_after, Element::Absent);
 
-        // A malformed echo is no echo, and the page is still read.
+        // A malformed echo is malformed, never absent, and the page is still
+        // read.
         for malformed in [
             "<ContinuationToken><x>1</x></ContinuationToken>",
+            "<ContinuationToken>a<x/></ContinuationToken>",
             "<ContinuationToken>a</ContinuationToken><ContinuationToken>b</ContinuationToken>",
-            "<StartAfter>a</StartAfter><StartAfter>b</StartAfter>",
+            "<ContinuationToken>a</ContinuationToken><StartAfter>s</StartAfter><ContinuationToken>a</ContinuationToken>",
         ] {
             let read = page(malformed);
-            assert_eq!(read.continuation_token, None, "{malformed}");
-            assert_eq!(read.start_after, None, "{malformed}");
+            assert_eq!(read.continuation_token, Element::Malformed, "{malformed}");
             assert_eq!(read.contents.len(), 1, "{malformed}");
         }
+        let read = page("<StartAfter>a</StartAfter><StartAfter>b</StartAfter>");
+        assert_eq!(read.start_after, Element::Malformed);
     }
 
     #[test]
