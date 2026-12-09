@@ -123,12 +123,13 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> UploadPartReader<'a, R> {
     }
 }
 
-/// An `ETag` without the blanks and the quotes around it.
+/// An `ETag` without the blanks and the quotes around it, and the blanks
+/// inside the quotes.
 fn unquoted(etag: &[u8]) -> &[u8] {
     let etag = etag.trim_ascii();
     etag.strip_prefix(b"\"")
         .and_then(|inner| inner.strip_suffix(b"\""))
-        .unwrap_or(etag)
+        .map_or(etag, <[u8]>::trim_ascii)
 }
 
 impl<R> Action for UploadPartReader<'_, R> {

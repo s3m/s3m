@@ -136,7 +136,13 @@ async fn a_part_of_another_length_fails() -> Result<()> {
 /// completion could not name the part.
 #[tokio::test]
 async fn a_part_answered_without_an_etag_is_an_error() -> Result<()> {
-    for etag in [None, Some("  "), Some("\"\""), Some(" \"\" ")] {
+    for etag in [
+        None,
+        Some("  "),
+        Some("\"\""),
+        Some(" \"\" "),
+        Some("\"   \""),
+    ] {
         let mut server = mockito::Server::new_async().await;
         let s3 = loopback_s3(server.url(), false);
         let mut mock = server.mock("PUT", "/bucket/key").match_query(query("1"));
