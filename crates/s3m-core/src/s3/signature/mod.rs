@@ -58,7 +58,9 @@ impl<'a> Signature<'a> {
         let current_date = self.datetime.strftime("%Y%m%d").to_string();
         let current_datetime = self.datetime.strftime("%Y%m%dT%H%M%SZ").to_string();
 
-        self.add_header("host", &self.auth.region.host());
+        // The host the request goes to, as its client sends it: not the
+        // configured endpoint text, which may end with `/` or hold a path.
+        self.add_header("host", crate::s3::endpoint_authority(url));
         self.add_header("x-amz-date", &current_datetime);
         self.add_header("User-Agent", APP_USER_AGENT);
         self.add_header("x-amz-content-sha256", &write_hex_bytes(digest_sha256));
@@ -184,7 +186,10 @@ impl<'a> Signature<'a> {
             url.query_pairs_mut().append_pair(pair.0, pair.1);
         }
 
-        self.add_header("host", &self.auth.region.host());
+        // The host a link is fetched from is the authority of its URL, as
+        // any client sends it, whatever the spelling of the endpoint.
+        let host = crate::s3::endpoint_authority(&url).to_string();
+        self.add_header("host", &host);
 
         let signed_headers = signed_headers(&self.headers);
 

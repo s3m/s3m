@@ -378,3 +378,44 @@ async fn test_e2e_share_url_serves_exact_bytes_until_tampered() {
         assert_eq!(rejected.status(), 403, "{tampered}");
     }
 }
+
+/// The host a request is signed for is the one it is sent to, whatever the
+/// spelling of the endpoint: with a trailing slash, a shared link was signed
+/// for `host:port/` and refused with 403 (#114). Uploads, reads and links
+/// work with each spelling.
+#[tokio::test]
+async fn test_e2e_every_endpoint_spelling_signs_the_host_it_reaches() {
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "host").await;
+    let source = create_test_file_with_content(1024, "HOST_");
+    let expected = fs::read(source.path()).unwrap();
+    let base = rustfs.endpoint().trim_end_matches('/').to_string();
+    for (n, endpoint) in [base.clone(), format!("{base}/"), format!("{base}//")]
+        .iter()
+        .enumerate()
+    {
+        let config = create_config_file(endpoint, rustfs.access_key(), rustfs.secret_key());
+        let run = |args: &[&str]| {
+            std::process::Command::new(get_s3m_binary())
+                .arg("--config")
+                .arg(config.path())
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        let uri = format!("s3/{}/file-{n}.txt", bucket.name);
+        let upload = ["-q", source.path().to_str().unwrap(), uri.as_str()];
+        assert_success(&run(&upload), &upload);
+
+        let share = ["share", uri.as_str()];
+        let output = run(&share);
+        assert_success(&output, &share);
+        let url = String::from_utf8(output.stdout).unwrap();
+        let response = reqwest::get(url.trim_end()).await.unwrap();
+        assert_eq!(response.status(), 200, "{endpoint}");
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            expected.as_slice()
+        );
+    }
+}

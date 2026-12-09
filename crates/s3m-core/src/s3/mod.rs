@@ -26,7 +26,10 @@ use reqwest::{Client, redirect::Policy};
 use std::fmt;
 use url::Url;
 
-fn endpoint_authority(url: &Url) -> &str {
+/// The authority of `url` without its user info: what an HTTP client sends
+/// as `Host` (the port only when it is not the scheme's default, an IPv6
+/// address in brackets).
+pub(crate) fn endpoint_authority(url: &Url) -> &str {
     url.authority().rsplit('@').next().unwrap_or_default()
 }
 
@@ -278,6 +281,23 @@ mod strict_status_tests;
 mod tests {
     use super::*;
     use secrecy::SecretString;
+
+    /// The host a request is signed for is what a client sends as `Host`:
+    /// no path, no user info, the port only when it is not the default (#114).
+    #[test]
+    fn the_signed_host_is_the_authority_a_client_sends() {
+        for (url, host) in [
+            ("http://h:9000/", "h:9000"),
+            ("http://h:9000//prefix/", "h:9000"),
+            ("https://h:443/", "h"),
+            ("http://h:80", "h"),
+            ("https://h:8443/b", "h:8443"),
+            ("http://[::1]:9000/", "[::1]:9000"),
+            ("http://user:pass@h:9000/", "h:9000"),
+        ] {
+            assert_eq!(endpoint_authority(&Url::parse(url).unwrap()), host, "{url}");
+        }
+    }
 
     /// The bucket is one segment, sent as it is, under any endpoint path, or
     /// refused: never a bucket the URL would make another one of (#113).
