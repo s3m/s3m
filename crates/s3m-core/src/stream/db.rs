@@ -150,8 +150,10 @@ impl Db {
                 state_dir,
             });
         }
-        let previous_key = format!("{} {key} {mtime}", s3.previous_upload_host());
-        if previous_key != state_key {
+        if let Some(previous) = s3.previous_upload_host()
+            && let previous_key = format!("{previous} {key} {mtime}")
+            && previous_key != state_key
+        {
             let previous_dir = Self::destination_dir(path, checksum, &previous_key);
             if let Some(storage) = open_existing_state(&previous_dir)? {
                 return Ok(Self {

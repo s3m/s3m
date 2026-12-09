@@ -176,13 +176,16 @@ impl S3 {
     }
 
     #[cfg(feature = "stream")]
-    /// Early v2 directories hashed the configured spelling directly.
-    pub(crate) fn previous_upload_host(&self) -> String {
-        Self::encode_upload_host(
+    /// Early v2 directories hashed the configured spelling directly. None
+    /// without a bucket: such a key may have been written for another route
+    /// (#115).
+    pub(crate) fn previous_upload_host(&self) -> Option<String> {
+        let bucket = self.bucket()?;
+        Some(Self::encode_upload_host(
             &self.region.endpoint(),
-            self.bucket().unwrap_or_default(),
+            bucket,
             false,
-        )
+        ))
     }
 
     #[cfg(feature = "stream")]
@@ -208,31 +211,31 @@ impl S3 {
         } else if normalize {
             // The route of the requests: with a bucket, the endpoint without
             // its trailing slashes, as `endpoint` sends it; without one, the
-            // path as it is (`/base/` sends `/base//key`), only the root's
-            // slash dropped, so `http://host/base/` is not `http://host/base`.
+            // path as it is (`/base/` sends `/base//key`, `http://host` and
+            // `http://host/` both send `/key`).
             Self::base_url(raw).map_or_else(
                 |_| raw.to_owned(),
                 |url| {
-                    if !bucket.is_empty() {
-                        url.as_str().trim_end_matches('/').to_owned()
-                    } else if url.path() == "/" {
-                        url.as_str()
-                            .strip_suffix('/')
-                            .unwrap_or(url.as_str())
-                            .to_owned()
-                    } else {
+                    if bucket.is_empty() {
                         url.as_str().to_owned()
+                    } else {
+                        url.as_str().trim_end_matches('/').to_owned()
                     }
                 },
             )
         } else {
             raw.to_owned()
         };
-        let host = url::form_urlencoded::Serializer::new(String::new())
-            .append_pair("endpoint", &endpoint)
-            .append_pair("bucket", bucket)
-            .finish();
-        format!("v2-{host}")
+        let mut host = url::form_urlencoded::Serializer::new(String::new());
+        host.append_pair("endpoint", &endpoint)
+            .append_pair("bucket", bucket);
+        // Without a bucket, the state once took the endpoint without its
+        // trailing slashes, which named three routes as one (#115): a key of
+        // that form is never taken for one of these.
+        if normalize && bucket.is_empty() {
+            host.append_pair("route", "as-sent");
+        }
+        format!("v2-{}", host.finish())
     }
 
     /// # Errors

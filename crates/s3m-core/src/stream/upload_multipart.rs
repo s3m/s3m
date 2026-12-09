@@ -2834,8 +2834,9 @@ mod tests {
 
     /// Without a bucket in the path, the state of an upload follows the
     /// route its requests take: `http://host/base/` sends `/base//key`, so its
-    /// upload is not the one of `http://host/base` (#115). The keys of a
-    /// bucket-less root endpoint and of a bucket are as they were.
+    /// upload is not the one of `http://host/base` (#115). A key of the form
+    /// that named three routes as one is never reused without a bucket; the
+    /// keys with a bucket are as they were.
     #[test]
     fn a_bucketless_endpoint_keeps_the_upload_of_its_own_route() {
         let at = |endpoint: &str, bucket: Option<&str>| {
@@ -2848,20 +2849,22 @@ mod tests {
         };
         let [plain, slash, slashes] = ["http://h/base", "http://h/base/", "http://h/base//"]
             .map(|endpoint| at(endpoint, None).upload_host());
-        assert_eq!(plain, "v2-endpoint=http%3A%2F%2Fh%2Fbase&bucket=");
+        assert_eq!(
+            plain,
+            "v2-endpoint=http%3A%2F%2Fh%2Fbase&bucket=&route=as-sent"
+        );
         assert!(plain != slash && slash != slashes && plain != slashes);
-        for endpoint in ["http://h", "http://h/"] {
-            assert_eq!(
-                at(endpoint, None).upload_host(),
-                "v2-endpoint=http%3A%2F%2Fh&bucket="
-            );
-        }
+        let [root, rooted, doubled] = ["http://h", "http://h/", "http://h//"]
+            .map(|endpoint| at(endpoint, None).upload_host());
+        assert_eq!(root, rooted);
+        assert_ne!(root, doubled);
         for endpoint in ["http://h/base", "http://h/base/", "http://h/base//"] {
             assert_eq!(
                 at(endpoint, Some("b")).upload_host(),
                 "v2-endpoint=http%3A%2F%2Fh%2Fbase&bucket=b"
             );
         }
+
         // The saved upload of one route is not found from another.
         let dir = tempfile::tempdir().unwrap();
         let db = Db::new(&at("http://h/base", None), "key", "hash", 1, dir.path()).unwrap();
@@ -2871,6 +2874,28 @@ mod tests {
         assert_eq!(other.upload_id().unwrap(), None);
         let same = Db::new(&at("http://H:80/base", None), "key", "hash", 1, dir.path()).unwrap();
         assert_eq!(same.upload_id().unwrap().as_deref(), Some("plain"));
+
+        // A state saved before, under the endpoint without its trailing
+        // slashes, may be of any of three routes: no client without a
+        // bucket takes it up, by its key or by the configured spelling.
+        let dir = tempfile::tempdir().unwrap();
+        for old in [
+            "v2-endpoint=http%3A%2F%2Fh%2Fbase&bucket= key 1",
+            "v2-endpoint=http%3A%2F%2Fh&bucket= key 1",
+            "v2-endpoint=http%3A%2F%2Fh%2Fbase%2F&bucket= key 1",
+        ] {
+            let id = format!("v2-{}", blake3::hash(format!("hash\0{old}").as_bytes()));
+            let path = Db::state_dir(dir.path(), &id);
+            std::fs::create_dir_all(&path).unwrap();
+            let db = Db::open_existing(&path, old.into()).unwrap();
+            db.save_upload_id("ambiguous").unwrap();
+            drop(db);
+        }
+        for endpoint in ["http://h/base", "http://h/base/", "http://h", "http://h//"] {
+            let s3 = at(endpoint, None);
+            let db = Db::new(&s3, "key", "hash", 1, dir.path()).unwrap();
+            assert_eq!(db.upload_id().unwrap(), None, "{endpoint}");
+        }
     }
 
     #[test]
