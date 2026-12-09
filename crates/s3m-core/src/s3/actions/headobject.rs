@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, header_text, response_error, response_etag},
+    s3::actions::{Action, header_text, response_error, response_etag, response_single},
     s3::{S3, request, tools},
 };
 use reqwest::{Method, header::HeaderMap};
@@ -86,10 +86,12 @@ impl<'a> HeadObject<'a> {
     }
 }
 
-/// The headers of an answer that are not empty. Two different `ETag`s
-/// describe no one object.
+/// The headers of an answer that are not empty. Two different `ETag`s, or
+/// versions, or delete marker flags, describe no one object.
 fn answer_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>> {
     response_etag(headers, "HeadObject")?;
+    response_single(headers, "x-amz-version-id", "HeadObject")?;
+    response_single(headers, "x-amz-delete-marker", "HeadObject")?;
     let mut h: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in headers {
         if value.is_empty() {

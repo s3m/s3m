@@ -203,5 +203,13 @@ fn the_etag_of_an_answer_is_its_one_value() -> Result<()> {
         Err(Error::Other(_))
     ));
     ensure!(matches!(of(&["\"a\"", "W/\"a\""]), Err(Error::Other(_))));
+    // Two tags joined in one field, by a proxy that combined two fields.
+    ensure!(matches!(of(&["\"a\", \"b\""]), Err(Error::Other(_))));
+    ensure!(matches!(of(&["W/\"a\", W/\"b\""]), Err(Error::Other(_))));
+    ensure!(matches!(of(&["\"a\",\"a\""]), Err(Error::Other(_))));
+    // A comma inside one quoted tag, or a bare tag, is one tag.
+    ensure!(matches!(of(&["\"a,b\""]), Ok(Some(_))));
+    ensure!(matches!(of(&["W/\"a\""]), Ok(Some(_))));
+    ensure!(matches!(of(&["abc"]), Ok(Some(_))));
     Ok(())
 }

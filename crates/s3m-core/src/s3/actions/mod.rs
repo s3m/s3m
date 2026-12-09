@@ -295,28 +295,60 @@ pub(crate) fn push_segments<'s>(
     Ok(())
 }
 
-/// The `ETag` of a response: the one value of its `ETag` fields, if any.
-/// An entity tag names one representation
-/// (<https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3>): the same value
-/// given twice is that value, and different values contradict each other,
-/// so the answer of `action` is an error rather than one of them.
+/// The one value of the header `name` of a response, if any: the same
+/// value given twice is that value, and different values contradict each
+/// other, so the answer of `action` is an error rather than one of them.
 ///
 /// # Errors
-/// Returns [`Error::Other`] when the `ETag` fields differ.
-pub(crate) fn response_etag<'h>(
+/// Returns [`Error::Other`] when the fields differ.
+pub(crate) fn response_single<'h>(
     headers: &'h HeaderMap,
+    name: &str,
     action: &str,
 ) -> Result<Option<&'h HeaderValue>> {
-    let mut all = headers.get_all(ETAG).iter();
+    let mut all = headers.get_all(name).iter();
     let Some(first) = all.next() else {
         return Ok(None);
     };
     if all.any(|other| other != first) {
         return Err(Error::Other(format!(
-            "{action} answered with more than one ETag"
+            "{action} answered with more than one {name}"
         )));
     }
     Ok(Some(first))
+}
+
+/// The `ETag` of a response: the one value of its `ETag` fields, if any.
+/// An entity tag names one representation
+/// (<https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3>): the same value
+/// given twice is that value, and different values contradict each other,
+/// in two fields or joined in one (`"a", "b"`), so the answer of `action`
+/// is an error rather than one of them.
+///
+/// # Errors
+/// Returns [`Error::Other`] when the `ETag` fields differ, or one holds a
+/// list of quoted tags.
+pub(crate) fn response_etag<'h>(
+    headers: &'h HeaderMap,
+    action: &str,
+) -> Result<Option<&'h HeaderValue>> {
+    let etag = response_single(headers, ETAG.as_str(), action)
+        .map_err(|_| Error::Other(format!("{action} answered with more than one ETag")))?;
+    if let Some(value) = etag {
+        // A quoted tag has no quote inside it: one there ends it, and what
+        // follows is another tag.
+        let bytes = value.as_bytes().trim_ascii();
+        let bytes = bytes.strip_prefix(b"W/").unwrap_or(bytes);
+        let quoted = bytes
+            .strip_prefix(b"\"")
+            .and_then(|inner| inner.strip_suffix(b"\""));
+        if quoted.is_some_and(|inner| inner.contains(&b'"')) {
+            return Err(Error::Other(format!(
+                "{action} answered with more than one ETag"
+            )));
+        }
+    }
+    Ok(etag)
 }
 
 /// Build a structured [`Error::Api`] from a non-2xx S3 response.

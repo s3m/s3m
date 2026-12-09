@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, response_error, response_single},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
@@ -68,14 +68,12 @@ impl<'a> DeleteObject<'a> {
         .await?;
 
         if response.status().is_success() {
-            let delete_marker = response
-                .headers()
-                .get("x-amz-delete-marker")
+            // Two different versions, or flags, name no one deleted version.
+            let headers = response.headers();
+            let delete_marker = response_single(headers, "x-amz-delete-marker", "DeleteObject")?
                 .and_then(|v| v.to_str().ok())
                 .is_some_and(|v| v.eq_ignore_ascii_case("true"));
-            let version_id = response
-                .headers()
-                .get("x-amz-version-id")
+            let version_id = response_single(headers, "x-amz-version-id", "DeleteObject")?
                 .and_then(|v| v.to_str().ok())
                 .map(ToString::to_string);
             Ok(DeleteObjectOutput {
