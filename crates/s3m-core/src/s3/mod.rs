@@ -30,16 +30,18 @@ fn endpoint_authority(url: &Url) -> &str {
     url.authority().rsplit('@').next().unwrap_or_default()
 }
 
+/// The reqwest client of an `S3`: through the proxy the environment names, or
+/// directly when `direct`.
 #[allow(clippy::expect_used)]
-fn s3_client() -> Client {
+fn s3_client(direct: bool) -> Client {
     // An S3 redirect needs a new signature for the new host. In particular,
     // following a 303 as GET can mistake a receipt's ETag for a PUT's ETag.
     // Like Client::new, keep the infallible API and fail if TLS cannot initialize.
-    Client::builder()
+    let builder = Client::builder()
         .redirect(Policy::none())
-        .connect_timeout(CONNECT_TIMEOUT)
-        .build()
-        .expect("initialize S3 HTTP client")
+        .connect_timeout(CONNECT_TIMEOUT);
+    let builder = if direct { builder.no_proxy() } else { builder };
+    builder.build().expect("initialize S3 HTTP client")
 }
 
 #[derive(Debug, Clone)]
@@ -83,9 +85,21 @@ impl S3 {
             region: region.clone(),
             bucket,
             no_sign_request,
-            client: s3_client(),
+            client: s3_client(false),
             transport: Transport::new(),
         }
+    }
+
+    /// The same client, connecting directly: neither its S3 actions nor
+    /// [`S3::client`] go through a proxy, whatever `HTTP_PROXY`,
+    /// `HTTPS_PROXY`, `ALL_PROXY` or `NO_PROXY` say. For an endpoint whose
+    /// traffic has to stay where it is, such as plain http on a loopback
+    /// address. [`S3::new`] takes the proxy from the environment.
+    #[must_use]
+    pub fn without_proxy(mut self) -> Self {
+        self.client = s3_client(true);
+        self.transport = Transport::direct();
+        self
     }
 
     /// The reqwest client for direct requests. It has a 60-second connect timeout
@@ -99,7 +113,7 @@ impl S3 {
         &self.transport
     }
 
-    #[cfg(all(test, feature = "stream"))]
+    #[cfg(test)]
     pub(crate) fn set_test_transport(&mut self, transport: Transport) {
         self.transport = transport;
     }
@@ -209,6 +223,10 @@ impl S3 {
         Ok(url)
     }
 }
+
+#[cfg(test)]
+#[path = "without_proxy_tests.rs"]
+mod without_proxy_tests;
 
 #[cfg(test)]
 #[allow(

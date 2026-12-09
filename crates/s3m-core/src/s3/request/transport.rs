@@ -67,8 +67,18 @@ impl fmt::Debug for Transport {
 }
 
 impl Transport {
-    #[allow(clippy::expect_used)]
+    /// Through the proxy the environment names.
     pub(crate) fn new() -> Self {
+        Self::with_proxy(Matcher::from_system())
+    }
+
+    /// Directly, whatever the environment says.
+    pub(crate) fn direct() -> Self {
+        Self::with_proxy(Matcher::builder().build())
+    }
+
+    #[allow(clippy::expect_used)]
+    fn with_proxy(proxy: Matcher) -> Self {
         // Match reqwest's platform trust and TLS provider selection.
         let provider = rustls::crypto::CryptoProvider::get_default()
             .cloned()
@@ -78,7 +88,7 @@ impl Transport {
             .and_then(BuilderVerifierExt::with_platform_verifier)
             .expect("initialize S3 TLS client")
             .with_no_client_auth();
-        Self::build(tls, Matcher::from_system())
+        Self::build(tls, proxy)
     }
 
     pub(crate) fn build(tls: rustls::ClientConfig, proxy: Matcher) -> Self {

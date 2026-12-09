@@ -104,6 +104,11 @@ fn client(host_name: &str, bucket: &str) -> anyhow::Result<S3> {
 }
 ```
 
+A client takes its proxy from the environment (`HTTP_PROXY`, `HTTPS_PROXY`,
+`ALL_PROXY`, `NO_PROXY`). `S3::without_proxy()` gives one that connects directly,
+for an endpoint whose traffic has to stay where it is, such as plain http on a
+loopback address.
+
 ### Uploading from a reader
 
 `PutObjectReader` uploads a body from any `AsyncRead` (memory, an open file,
