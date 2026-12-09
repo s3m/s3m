@@ -1,7 +1,7 @@
 use crate::s3::error::{Error, Result};
 use crate::s3::{
     S3,
-    actions::{Action, response_error, upload_response_headers},
+    actions::{Action, response_error, response_etag, upload_response_headers},
     checksum::{
         Checksum, ChecksumAlgorithm, hasher::ChecksumHasher, sha256_md5_digest,
         sha256_md5_digest_with,
@@ -159,7 +159,7 @@ impl<'a> PutObject<'a> {
 
         if response.status().is_success() {
             let mut h: BTreeMap<&str, String> = upload_response_headers(response.headers());
-            if let Some(etag) = response.headers().get("ETag") {
+            if let Some(etag) = response_etag(response.headers(), "PutObject")? {
                 h.insert("ETag", etag.to_str()?.to_string());
             }
             Ok((h, self.additional_checksum))

@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, header_text, response_error},
+    s3::actions::{Action, header_text, response_error, response_etag},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
@@ -39,6 +39,8 @@ impl<'a> HeadObject<'a> {
         )
         .await?;
         if response.status().is_success() {
+            // Two different ETags describe no one object.
+            response_etag(response.headers(), "HeadObject")?;
             let mut h: BTreeMap<String, String> = BTreeMap::new();
             for (key, value) in response.headers() {
                 if value.is_empty() {

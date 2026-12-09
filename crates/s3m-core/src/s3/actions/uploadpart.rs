@@ -1,7 +1,7 @@
 use crate::s3::error::{Error, Result};
 use crate::s3::{
     S3,
-    actions::{Action, response_error},
+    actions::{Action, response_error, response_etag},
     checksum::{Checksum, sha256_md5_digest_multipart},
     options::RequestOptions,
     request,
@@ -126,7 +126,7 @@ impl<'a> UploadPart<'a> {
 
         if response.status().is_success() {
             // if no additional checksum was provided, return only the ETag
-            match response.headers().get("ETag") {
+            match response_etag(response.headers(), "UploadPart")? {
                 Some(etag) => Ok(etag.to_str()?.to_string()),
                 None => Err(Error::Other("missing ETag".to_string())),
             }

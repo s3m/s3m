@@ -22,7 +22,7 @@
 use crate::s3::error::{Error, Result};
 use crate::s3::{
     S3,
-    actions::{Action, response_error},
+    actions::{Action, response_error, response_etag},
     options::RequestOptions,
     request,
 };
@@ -114,7 +114,7 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> UploadPartReader<'a, R> {
         }
         // The ETag is what the completion names the part by: none confirms nothing,
         // and neither does an empty one, quoted or not.
-        match response.headers().get("ETag") {
+        match response_etag(response.headers(), "UploadPart")? {
             Some(etag) if !unquoted(etag.as_bytes()).is_empty() => Ok(etag.to_str()?.to_string()),
             _ => Err(Error::Other(format!(
                 "UploadPart answered part {} without an ETag",

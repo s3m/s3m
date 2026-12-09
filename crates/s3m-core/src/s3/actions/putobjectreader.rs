@@ -14,7 +14,7 @@
 use crate::s3::error::{Error, Result};
 use crate::s3::{
     S3,
-    actions::{Action, response_error, upload_response_headers},
+    actions::{Action, response_error, response_etag, upload_response_headers},
     options::RequestOptions,
     request,
 };
@@ -109,7 +109,7 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> PutObjectReader<'a, R> {
 
         if response.status().is_success() {
             let mut report = upload_response_headers(response.headers());
-            if let Some(etag) = response.headers().get("ETag") {
+            if let Some(etag) = response_etag(response.headers(), "PutObject")? {
                 report.insert("ETag", etag.to_str()?.to_string());
             }
             Ok(report)

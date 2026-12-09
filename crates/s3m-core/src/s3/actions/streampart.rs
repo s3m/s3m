@@ -1,7 +1,7 @@
 use crate::s3::error::{Error, Result};
 use crate::s3::{
     S3,
-    actions::{Action, response_error},
+    actions::{Action, response_error, response_etag},
     options::RequestOptions,
     request,
 };
@@ -61,7 +61,7 @@ impl<'a> StreamPart<'a> {
         .await?;
 
         if response.status().is_success() {
-            match response.headers().get("ETag") {
+            match response_etag(response.headers(), "UploadPart")? {
                 Some(etag) => Ok(etag.to_str()?.to_string()),
                 None => Err(Error::Other("missing ETag".to_string())),
             }

@@ -12,7 +12,7 @@ use crate::s3::{
 use base64ct::{Base64, Encoding};
 use reqwest::{
     Method, Response, StatusCode,
-    header::{HeaderMap, LOCATION},
+    header::{ETAG, HeaderMap, HeaderValue, LOCATION},
 };
 use std::{collections::BTreeMap, fmt::Write};
 use url::Url;
@@ -259,6 +259,30 @@ pub(crate) fn upload_response_headers(headers: &HeaderMap) -> BTreeMap<&'static 
     report
 }
 
+/// The `ETag` of a response: the one value of its `ETag` fields, if any.
+/// An entity tag names one representation
+/// (<https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3>): the same value
+/// given twice is that value, and different values contradict each other,
+/// so the answer of `action` is an error rather than one of them.
+///
+/// # Errors
+/// Returns [`Error::Other`] when the `ETag` fields differ.
+pub(crate) fn response_etag<'h>(
+    headers: &'h HeaderMap,
+    action: &str,
+) -> Result<Option<&'h HeaderValue>> {
+    let mut all = headers.get_all(ETAG).iter();
+    let Some(first) = all.next() else {
+        return Ok(None);
+    };
+    if all.any(|other| other != first) {
+        return Err(Error::Other(format!(
+            "{action} answered with more than one ETag"
+        )));
+    }
+    Ok(Some(first))
+}
+
 /// Build a structured [`Error::Api`] from a non-2xx S3 response.
 ///
 /// Header reads are best-effort and never fail the conversion; the populated
@@ -453,6 +477,9 @@ pub(crate) fn api_error(
         details,
     })
 }
+
+#[cfg(test)]
+mod etag_tests;
 
 #[cfg(test)]
 mod tests {

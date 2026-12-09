@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, response_error, response_etag},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
@@ -36,7 +36,7 @@ impl<'a> PutObjectAcl<'a> {
 
         if response.status().is_success() {
             let mut h: BTreeMap<&str, String> = BTreeMap::new();
-            if let Some(etag) = response.headers().get("ETag") {
+            if let Some(etag) = response_etag(response.headers(), "PutObjectAcl")? {
                 h.insert("ETag", etag.to_str()?.to_string());
             }
             if let Some(vid) = response.headers().get("x-amz-version-id") {
