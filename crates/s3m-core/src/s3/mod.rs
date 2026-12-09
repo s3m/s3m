@@ -99,7 +99,7 @@ impl S3 {
         &self.transport
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "stream"))]
     pub(crate) fn set_test_transport(&mut self, transport: Transport) {
         self.transport = transport;
     }
@@ -133,6 +133,7 @@ impl S3 {
         write_hex_bytes(sha256_digest(&hash).as_ref())
     }
 
+    #[cfg(feature = "stream")]
     /// Store the endpoint and bucket as one space-free field in the state key.
     /// An endpoint containing userinfo or query parameters may itself carry a
     /// secret. In that case only its fingerprint goes on disk.
@@ -144,6 +145,7 @@ impl S3 {
         )
     }
 
+    #[cfg(feature = "stream")]
     /// Early v2 directories hashed the configured spelling directly.
     pub(crate) fn previous_upload_host(&self) -> String {
         Self::encode_upload_host(
@@ -153,6 +155,7 @@ impl S3 {
         )
     }
 
+    #[cfg(feature = "stream")]
     pub(crate) fn matches_upload_host(&self, saved: &str) -> bool {
         let current = self.upload_host();
         if current == saved {
@@ -168,6 +171,7 @@ impl S3 {
                 && Self::encode_upload_host(&endpoint, &bucket, true) == current)
     }
 
+    #[cfg(feature = "stream")]
     fn encode_upload_host(raw: &str, bucket: &str, normalize: bool) -> String {
         let endpoint = if raw.contains(['@', '?', '#']) {
             format!("blake3:{}", blake3::hash(raw.as_bytes()))

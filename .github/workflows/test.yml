@@ -33,9 +33,15 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features
 
+      # s3m-core without its default `stream` feature: the S3 client alone.
+      - name: Clippy (s3m-core without default features)
+        run: cargo clippy -p s3m-core --all-targets --no-default-features
+
       # docs.rs builds the docs after a release; a rustdoc warning fails that build.
       - name: Docs
-        run: cargo doc --workspace --no-deps
+        run: |
+          cargo doc --workspace --no-deps
+          cargo doc -p s3m-core --no-deps --no-default-features
 
   check:
     name: Check
@@ -79,6 +85,10 @@ jobs:
 
       - name: test
         run: cargo test --workspace --lib --bins
+
+      # s3m-core without its default `stream` feature: the S3 client alone.
+      - name: test (s3m-core without default features)
+        run: cargo test -p s3m-core --lib --no-default-features
 
   test-portable:
     name: Test (Portable)

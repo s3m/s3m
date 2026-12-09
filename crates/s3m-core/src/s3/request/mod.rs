@@ -13,7 +13,7 @@ use reqwest::{
 };
 use std::{
     collections::BTreeMap,
-    io, iter,
+    io,
     path::Path,
     sync::{Arc, Mutex, PoisonError},
 };
@@ -34,12 +34,12 @@ pub(crate) use reader::request_with_reader;
 
 #[cfg(test)]
 pub(crate) use timeout::TEST_IDLE_TIMEOUT;
-pub(crate) use transport::{CONNECT_TIMEOUT, Transport};
 #[cfg(test)]
-pub(crate) use transport::{
-    TEST_UPLOAD_TRACE,
-    socket::{TEST_QUEUE_UNAVAILABLE, test_dns::TEST_RESOLVE},
-};
+pub(crate) use transport::socket::TEST_QUEUE_UNAVAILABLE;
+pub(crate) use transport::{CONNECT_TIMEOUT, Transport};
+// Hooks of the streaming engine's upload tests.
+#[cfg(all(test, feature = "stream"))]
+pub(crate) use transport::{TEST_UPLOAD_TRACE, socket::test_dns::TEST_RESOLVE};
 
 const DEFAULT_FRAMED_CHUNK_SIZE_BYTES: usize = 1024 * 128;
 
@@ -47,6 +47,7 @@ static APP_USER_AGENT: &str = concat!(env!("CARGO_PKG_NAME"), "/", env!("CARGO_P
 
 pub type ProgressCallback = Arc<dyn Fn(usize) + Send + Sync + 'static>;
 
+#[cfg(feature = "stream")]
 pub(crate) fn is_transient_send_error(error: &reqwest::Error) -> bool {
     // AWS SDKs retry connection, timeout and other transient transport failures.
     // <https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html>
@@ -55,8 +56,9 @@ pub(crate) fn is_transient_send_error(error: &reqwest::Error) -> bool {
         && !has_permanent_tls_error(error)
 }
 
+#[cfg(feature = "stream")]
 pub(crate) fn has_permanent_tls_error(error: &dyn std::error::Error) -> bool {
-    iter::successors(error.source(), |&cause| {
+    std::iter::successors(error.source(), |&cause| {
         // hyper-rustls uses io::Error::other, whose source can skip the inner error.
         cause
             .downcast_ref::<io::Error>()
@@ -71,6 +73,7 @@ pub(crate) fn has_permanent_tls_error(error: &dyn std::error::Error) -> bool {
     })
 }
 
+#[cfg(feature = "stream")]
 fn is_permanent_tls_error(error: &rustls::Error) -> bool {
     use rustls::{AlertDescription as Alert, Error, InvalidMessage};
     matches!(

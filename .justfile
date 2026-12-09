@@ -4,6 +4,8 @@ test: clippy fmt doc test-unit test-integration
 # Run only unit tests (both workspace crates: s3m + s3m-core)
 test-unit:
   cargo test --workspace --lib
+  # s3m-core without its default `stream` feature: the S3 client alone.
+  cargo test -p s3m-core --lib --no-default-features
 
 # Start RustFS container with Podman for integration tests
 container:
@@ -101,6 +103,8 @@ test-stress runs='100' *args='--test integration_streams':
 
 clippy:
   cargo clippy --workspace --all-targets --all-features
+  # s3m-core without its default `stream` feature: the S3 client alone.
+  cargo clippy -p s3m-core --all-targets --no-default-features
 
 fmt:
   cargo fmt --all -- --check
@@ -108,6 +112,7 @@ fmt:
 # Build the docs the way docs.rs does: a rustdoc warning is an error
 doc:
   cargo doc --workspace --no-deps
+  cargo doc -p s3m-core --no-deps --no-default-features
 
 coverage:
   CARGO_INCREMENTAL=0 RUSTFLAGS='-Cinstrument-coverage' LLVM_PROFILE_FILE='{{justfile_directory()}}/coverage-%p-%m.profraw' cargo test --workspace

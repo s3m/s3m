@@ -172,8 +172,12 @@ pub async fn throttle_download(bandwidth_kb: usize, chunk_size: usize) -> std::i
 )]
 mod tests {
     use super::*;
-    use crate::s3::limits::{MAX_OBJECT_SIZE_BYTES, MAX_PART_SIZE_BYTES, MAX_PARTS_PER_UPLOAD};
-    use crate::stream::iterator::PartIterator;
+    use crate::s3::limits::MAX_PART_SIZE_BYTES;
+    #[cfg(feature = "stream")]
+    use crate::{
+        s3::limits::{MAX_OBJECT_SIZE_BYTES, MAX_PARTS_PER_UPLOAD},
+        stream::iterator::PartIterator,
+    };
     use std::io::Write;
     use tempfile::NamedTempFile;
 
@@ -267,6 +271,8 @@ mod tests {
         assert_eq!(result, MAX_PART_SIZE_BYTES / 5);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_size() {
         let file_size = 5 * 1024 * 1024 * 1000 * 1000;
@@ -277,6 +283,8 @@ mod tests {
         assert!(usize::from(number) <= MAX_PARTS_PER_UPLOAD);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_size_512() {
         let file_size = 5 * 1024 * 1024 * 1000 * 1000;
@@ -288,6 +296,8 @@ mod tests {
         assert!(usize::from(number) <= MAX_PARTS_PER_UPLOAD);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_per_upload() {
         let buf_size = 549_755_814;
@@ -299,6 +309,8 @@ mod tests {
         assert!(usize::from(number) <= MAX_PARTS_PER_UPLOAD);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_per_upload_1() {
         let buf_size = 1;
@@ -310,6 +322,8 @@ mod tests {
         assert!(usize::from(number) <= MAX_PARTS_PER_UPLOAD);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_per_upload_2() {
         let part_size = calculate_part_size(15, 4).unwrap();
@@ -321,6 +335,8 @@ mod tests {
         assert_eq!(parts.next(), None);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_per_upload_3() {
         let part_size = calculate_part_size(15, 5).unwrap();
@@ -331,6 +347,8 @@ mod tests {
         assert_eq!(parts.next(), None);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_max_part_per_upload_4() {
         let buf_size = 52_428_800;
@@ -366,6 +384,8 @@ mod tests {
         assert!(file_size.div_ceil(part_size) < 10_000);
     }
 
+    // Checks the parts through the streaming engine's iterator.
+    #[cfg(feature = "stream")]
     #[test]
     fn test_calculate_part_size_buffer_size_0() {
         let part_size = calculate_part_size(MAX_OBJECT_SIZE_BYTES, 0).unwrap();

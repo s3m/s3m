@@ -2,7 +2,6 @@ use crate::s3::error::Result;
 use base64ct::{Base64, Encoding};
 use bytes::Bytes;
 use futures::stream::TryStreamExt;
-use rkyv::{Archive, Deserialize, Serialize};
 use std::{io::SeekFrom, path::Path, str::FromStr};
 use tokio::{
     fs::File,
@@ -17,8 +16,13 @@ use self::hasher::{
 
 pub mod digest;
 
-#[derive(Debug, Clone, Eq, PartialEq, Archive, Serialize, Deserialize)]
-#[rkyv(compare(PartialEq), derive(Debug))]
+// Archived in the saved state of an upload (`stream` feature).
+#[derive(Debug, Clone, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "stream",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize),
+    rkyv(compare(PartialEq), derive(Debug))
+)]
 pub enum ChecksumAlgorithm {
     Crc32,
     Crc32c,
@@ -79,8 +83,12 @@ impl FromStr for ChecksumAlgorithm {
     }
 }
 
-#[derive(Debug, Clone, Archive, Serialize, Deserialize)]
-#[rkyv(derive(Debug))]
+#[derive(Debug, Clone)]
+#[cfg_attr(
+    feature = "stream",
+    derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize),
+    rkyv(derive(Debug))
+)]
 pub struct Checksum {
     pub algorithm: ChecksumAlgorithm,
     pub checksum: String, // Base64 encoded
@@ -422,6 +430,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "stream")]
     #[test]
     fn test_checksum_rkyv_serialize_deserialize() {
         use rkyv::{from_bytes, rancor::Error as RkyvError, to_bytes};
@@ -439,6 +448,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "stream")]
     #[test]
     fn test_checksum_algorithm_rkyv_roundtrip() {
         use rkyv::{from_bytes, rancor::Error as RkyvError, to_bytes};
@@ -461,6 +471,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "stream")]
     #[test]
     fn test_checksum_rkyv_empty_checksum_value() {
         use rkyv::{from_bytes, rancor::Error as RkyvError, to_bytes};
@@ -474,6 +485,7 @@ mod tests {
         assert_eq!(deserialized.checksum, "");
     }
 
+    #[cfg(feature = "stream")]
     #[test]
     fn test_checksum_rkyv_long_checksum_value() {
         use rkyv::{from_bytes, rancor::Error as RkyvError, to_bytes};

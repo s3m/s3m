@@ -32,6 +32,18 @@ cargo add anyhow
 (`anyhow` is only used here for the example's `main` return type — `s3m-core`
 itself exposes the typed [`Error`] and does not require it.)
 
+### Features
+
+`stream` (default) adds the streaming engine behind the CLI (`stream`,
+`progressbar`): resumable multipart uploads with their local state, compression,
+encryption and progress bars. An application that needs the S3 client and the
+hosts of `config.yml` alone can leave it out, and with it sled, zstd,
+ChaCha20-Poly1305, rkyv and indicatif:
+
+```sh
+cargo add s3m-core --no-default-features
+```
+
 ## Usage
 
 ```rust
