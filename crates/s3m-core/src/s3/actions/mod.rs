@@ -250,11 +250,14 @@ pub(crate) fn upload_response_headers(headers: &HeaderMap) -> BTreeMap<&'static 
         ("x-amz-expiration", "Expiration"),
         ("x-emc-previous-object-size", "Previous object size"),
     ] {
+        // Told apart by their bytes, not by how they are shown: two values
+        // that look alike are two values.
+        let mut seen: Vec<&[u8]> = Vec::new();
         let mut shown: Vec<String> = Vec::new();
         for value in headers.get_all(header) {
-            let text = header_text(value);
-            if !shown.contains(&text) {
-                shown.push(text);
+            if !seen.contains(&value.as_bytes()) {
+                seen.push(value.as_bytes());
+                shown.push(header_text(value));
             }
         }
         if !shown.is_empty() {
@@ -762,6 +765,25 @@ mod tests {
         let report = upload_response_headers(&headers);
         assert_eq!(report.get("Version ID").map(String::as_str), Some("v1, v2"));
         assert_eq!(report.get("Expiration").map(String::as_str), Some("e"));
+
+        // Values that are shown alike are two values all the same.
+        let mut headers = HeaderMap::new();
+        headers.append(
+            "x-amz-version-id",
+            HeaderValue::from_bytes("a\u{2028}b".as_bytes())?,
+        );
+        headers.append("x-amz-version-id", HeaderValue::from_static("a\\u{2028}b"));
+        headers.append("x-amz-expiration", HeaderValue::from_bytes(b"\xff")?);
+        headers.append("x-amz-expiration", HeaderValue::from_bytes(b"\xfe")?);
+        let report = upload_response_headers(&headers);
+        assert_eq!(
+            report.get("Version ID").map(String::as_str),
+            Some("a\\u{2028}b, a\\u{2028}b")
+        );
+        assert_eq!(
+            report.get("Expiration").map(String::as_str),
+            Some("\u{fffd}, \u{fffd}")
+        );
         Ok(())
     }
 
