@@ -249,7 +249,7 @@ s3m rm -b --recursive s3/my-bucket
 s3m rm s3/my-bucket/file.dat --version-id <id>
 ```
 
-`--version-id` deletes one version of one object. S3 answers a delete of a
+`--version-id` deletes one version of one object (one target). S3 answers a delete of a
 version the key doesn't have with success, so `rm` looks the version up
 first: a version the key doesn't have is an error and nothing is deleted. A
 version that is a delete marker is deleted as one. When the lookup itself is

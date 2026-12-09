@@ -759,6 +759,12 @@ fn finalize_delete_action(
         ));
     }
 
+    // A version id names a version of one object: with more targets it
+    // would be dropped, and their current objects deleted instead.
+    if version_id.is_some() && args.len() != 1 {
+        return Err(anyhow!("--version-id expects exactly one object target"));
+    }
+
     if older_than.is_some() || recursive {
         if args.len() != 1 {
             return Err(anyhow!(

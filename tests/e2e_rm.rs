@@ -509,6 +509,31 @@ fn test_rm_rejects_invalid_targets_and_mode_combinations_without_requests() {
     }
 }
 
+/// A version id names a version of one object: with more targets `rm`
+/// refuses before sending anything, instead of dropping the version id and
+/// deleting the current objects (#111).
+#[test]
+fn test_rm_version_id_takes_one_target_without_requests() {
+    let mut server = Server::new();
+    let none = forbid_requests(&mut server);
+    for args in [
+        ["rm", "s3/bucket/a", "s3/bucket/b", "--version-id", "v1"],
+        ["rm", "s3/bucket/a", "s3/other/b", "--version-id", "v1"],
+    ] {
+        let out = run_against(&server, &args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains("--version-id expects exactly one object target"),
+            "{args:?}: {stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
+    }
+    for mock in none {
+        mock.assert();
+    }
+}
+
 const OLD: &str = "2000-01-01T00:00:00.000Z";
 const FUTURE: &str = "2999-01-01T00:00:00.000Z";
 
