@@ -98,7 +98,19 @@ impl S3 {
     #[must_use]
     pub fn without_proxy(mut self) -> Self {
         self.client = s3_client(true);
-        self.transport = Transport::direct();
+        self.transport = Transport::direct().strict(self.transport.is_strict());
+        self
+    }
+
+    /// The same client, taking an answer of its S3 actions as success only
+    /// when it is the status the operation documents: `200`, `204` to a
+    /// DELETE, or `206` to a ranged GET. Another 2xx, such as `202 Accepted`
+    /// from a gateway that queues requests, says the request was received, not
+    /// done: it is an error. [`S3::new`] takes any 2xx. Direct requests through
+    /// [`S3::client`] are not checked.
+    #[must_use]
+    pub fn strict_status(mut self) -> Self {
+        self.transport = self.transport.strict(true);
         self
     }
 
@@ -227,6 +239,10 @@ impl S3 {
 #[cfg(test)]
 #[path = "without_proxy_tests.rs"]
 mod without_proxy_tests;
+
+#[cfg(test)]
+#[path = "strict_status_tests.rs"]
+mod strict_status_tests;
 
 #[cfg(test)]
 #[allow(

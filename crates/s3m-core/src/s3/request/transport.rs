@@ -4,7 +4,11 @@ use crate::s3::{
     error::{Error, Result},
 };
 use bytes::Bytes;
-use http::{Uri, header::PROXY_AUTHORIZATION, uri::Scheme};
+use http::{
+    Method, StatusCode, Uri,
+    header::{PROXY_AUTHORIZATION, RANGE},
+    uri::Scheme,
+};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::{
@@ -58,6 +62,8 @@ fn connect_timeout() -> Duration {
 pub(crate) struct Transport {
     client: Client<ConnectDeadline, UploadBody>,
     proxy: Arc<Matcher>,
+    // Take a 2xx as success only when it is the one the operation documents.
+    strict: bool,
 }
 
 impl fmt::Debug for Transport {
@@ -106,11 +112,28 @@ impl Transport {
         let client = Client::builder(TokioExecutor::new())
             .pool_timer(TokioTimer::new())
             .build(ConnectDeadline(connector));
-        Self { client, proxy }
+        Self {
+            client,
+            proxy,
+            strict: false,
+        }
+    }
+
+    /// The same transport, taking a 2xx as success only when it is the one
+    /// the operation documents (see [`documented_success`]).
+    pub(crate) const fn strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    pub(crate) const fn is_strict(&self) -> bool {
+        self.strict
     }
 
     pub(super) async fn send(&self, request: RequestBuilder) -> Result<Response> {
         let request = request.build()?;
+        let method = request.method().clone();
+        let ranged = request.headers().contains_key(RANGE);
         let url = request.url().clone();
         let endpoint = endpoint_authority(&url).to_string();
         let transport_error = |source: hyper_util::client::legacy::Error| {
@@ -161,8 +184,25 @@ impl Transport {
                 return Err(stalled(&endpoint, phase));
             }
         };
+        let status = response.status();
+        if self.strict && !documented_success(&method, ranged, status) {
+            return Err(Error::Other(format!(
+                "S3 answered {method} at {endpoint} with {status}, which does not say it was done"
+            )));
+        }
         Ok(timed_hyper_response(response, url, endpoint, idle))
     }
+}
+
+/// Whether `status` is an answer a strict client takes: anything but a 2xx
+/// (an error is told as before), `200`, `204` to a DELETE, or `206` to a GET
+/// with a `Range`. Another 2xx, such as `202 Accepted`, says the request was
+/// received, not done.
+fn documented_success(method: &Method, ranged: bool, status: StatusCode) -> bool {
+    !status.is_success()
+        || status == StatusCode::OK
+        || (status == StatusCode::NO_CONTENT && method == Method::DELETE)
+        || (status == StatusCode::PARTIAL_CONTENT && ranged && method == Method::GET)
 }
 
 #[derive(Clone)]
