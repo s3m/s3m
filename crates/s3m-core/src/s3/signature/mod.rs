@@ -6,11 +6,11 @@ use crate::{
     s3::S3,
     s3::tools::{sha256_digest, sha256_hmac, write_hex_bytes},
 };
+use aws_lc_rs::hmac;
 use base64ct::{Base64, Encoding};
 use jiff::Timestamp;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode, utf8_percent_encode};
 use reqwest::Method;
-use ring::hmac;
 use std::collections::BTreeMap;
 use url::Url;
 

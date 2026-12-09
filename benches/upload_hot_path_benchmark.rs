@@ -1,8 +1,8 @@
 #![allow(clippy::expect_used, clippy::missing_panics_doc)]
 
+use aws_lc_rs::digest::{Context, SHA256};
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use futures::stream::TryStreamExt;
-use ring::digest::{Context, SHA256};
 use std::{
     path::{Path, PathBuf},
     sync::OnceLock,

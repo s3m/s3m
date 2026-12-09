@@ -56,8 +56,10 @@ md5 = "0.8"
 percent-encoding = "2.3"
 quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
 rand = { version = "0.10.4", optional = true }
+# The crypto library of the TLS stack (rustls' default provider): digests and
+# HMACs come from it too, so one is built.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls"] }
-ring = "0.17"
 rkyv = { version = "0.8", features = ["bytecheck"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 rustls-platform-verifier = "0.7"
@@ -93,6 +95,6 @@ windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32
 [dev-dependencies]
 tempfile = "3"
 mockito = "1.7.2"
-rcgen = { version = "0.14", default-features = false, features = ["ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
 tokio = { version = "1", features = ["test-util"] }
 tokio-rustls = { version = "0.26", default-features = false }

@@ -1,7 +1,7 @@
 use crate::s3::error::Error as S3Error;
 use crate::s3::limits::{MAX_PART_SIZE_BYTES, MAX_PARTS_PER_UPLOAD};
+use aws_lc_rs::{digest, hmac};
 use base64ct::{Base64, Encoding};
-use ring::{digest, hmac};
 use std::{
     fmt::Write,
     io::{Error, ErrorKind, Read},

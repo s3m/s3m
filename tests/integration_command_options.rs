@@ -1863,8 +1863,10 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn hmac_sha256(key: &[u8], data: &str) -> Vec<u8> {
-    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
-    ring::hmac::sign(&key, data.as_bytes()).as_ref().to_vec()
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, key);
+    aws_lc_rs::hmac::sign(&key, data.as_bytes())
+        .as_ref()
+        .to_vec()
 }
 
 /// `SigV4` `UriEncode`: unreserved characters stay, every other byte is `%XX`.
@@ -1950,7 +1952,8 @@ fn verify_presigned(printed: &str, endpoint: &str, key: &str, expires: &str) -> 
         uri_encode(&path, true),
         canonical_query.join("&")
     );
-    let digest = ring::digest::digest(&ring::digest::SHA256, canonical_request.as_bytes());
+    let digest =
+        aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, canonical_request.as_bytes());
     let string_to_sign = format!(
         "AWS4-HMAC-SHA256\n{datetime}\n{scope}\n{}",
         hex(digest.as_ref())

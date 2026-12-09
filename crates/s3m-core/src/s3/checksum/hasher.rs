@@ -1,7 +1,7 @@
+use aws_lc_rs::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY, SHA256};
 use bytes::Bytes;
 use crc32c::{crc32c, crc32c_append};
 use crc32fast::Hasher;
-use ring::digest::{Context, SHA1_FOR_LEGACY_USE_ONLY, SHA256};
 
 /// A trait for checksum calculation.
 pub trait ChecksumHasher: Send + Sync {

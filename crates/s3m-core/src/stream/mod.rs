@@ -26,6 +26,7 @@ use crate::{
 };
 use aead_stream::{DecryptorBE32, EncryptorBE32};
 use anyhow::{Context as _, Result, anyhow};
+use aws_lc_rs::digest::{Context, SHA256};
 use bytes::BytesMut;
 use bytesize::ByteSize;
 use chacha20poly1305::{ChaCha20Poly1305, Key, aead::KeyInit};
@@ -33,7 +34,6 @@ use final_part::upload_final_part;
 use indicatif::ProgressBar;
 use rand::{RngExt, rng};
 use retry::try_stream_part;
-use ring::digest::{Context, SHA256};
 use secrecy::ExposeSecret;
 use std::{
     cmp::min,
@@ -61,7 +61,7 @@ pub struct Stream<'a> {
     part_number: u16,
     s3: &'a S3,
     upload_id: &'a str,
-    sha: ring::digest::Context,
+    sha: aws_lc_rs::digest::Context,
     md5: md5::Context,
     channel: Option<UnboundedSender<StreamProgressEvent>>,
     tmp_dir: PathBuf,
@@ -815,7 +815,7 @@ mod tests {
             part_number: 1,
             s3: &s3,
             upload_id: "test",
-            sha: ring::digest::Context::new(&ring::digest::SHA256),
+            sha: aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256),
             md5: md5::Context::new(),
             channel: None,
             tmp_dir: PathBuf::new(),

@@ -94,6 +94,17 @@ jobs:
       - name: test (s3m-core without a proxy)
         run: cargo test -p s3m-core --test without_proxy_env
 
+      # One crypto library: no ring in what s3m builds, on any platform.
+      - name: one crypto library
+        run: |
+          for target in x86_64-unknown-linux-gnu x86_64-unknown-freebsd aarch64-apple-darwin x86_64-pc-windows-msvc; do
+            if tree=$(cargo tree --locked -q -e normal -i ring --target "$target" 2>&1); then
+              if [ -n "$tree" ]; then echo "ring is built for $target:"; echo "$tree"; exit 1; fi
+            elif ! echo "$tree" | grep -q "did not match any packages"; then
+              echo "$tree"; exit 1
+            fi
+          done
+
   test-portable:
     name: Test (Portable)
     strategy:
