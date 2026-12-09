@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, header_text, response_error, response_etag, response_single},
+    s3::actions::{Action, header_text, response_error, response_etag, response_text},
     s3::{S3, request, tools},
 };
 use reqwest::{Method, header::HeaderMap};
@@ -95,8 +95,9 @@ impl<'a> HeadObject<'a> {
 /// versions, or delete marker flags, describe no one object.
 fn answer_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>> {
     response_etag(headers, "HeadObject")?;
-    response_single(headers, "x-amz-version-id", "HeadObject")?;
-    response_single(headers, "x-amz-delete-marker", "HeadObject")?;
+    // Present, a version or a flag is one that can be read.
+    response_text(headers, "x-amz-version-id", "HeadObject")?;
+    response_text(headers, "x-amz-delete-marker", "HeadObject")?;
     let mut h: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in headers {
         if value.is_empty() {

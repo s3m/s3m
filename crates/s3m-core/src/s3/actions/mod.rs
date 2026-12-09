@@ -318,6 +318,36 @@ pub(crate) fn response_single<'h>(
     Ok(Some(first))
 }
 
+/// The one value of the header `name` as text, if any: present, it must
+/// be one value, readable and not blank, as an identity (a version id) or a
+/// flag that is absent is not one that cannot be read. A flag
+/// (`x-amz-delete-marker`) must be `true` or `false`.
+///
+/// # Errors
+/// Returns [`Error::Other`] when the fields differ, or the value cannot be
+/// read, is blank, or is not a flag where one is due.
+pub(crate) fn response_text<'h>(
+    headers: &'h HeaderMap,
+    name: &str,
+    action: &str,
+) -> Result<Option<&'h str>> {
+    let Some(value) = response_single(headers, name, action)? else {
+        return Ok(None);
+    };
+    let text = value
+        .to_str()
+        .ok()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .filter(|text| {
+            name != "x-amz-delete-marker"
+                || text.eq_ignore_ascii_case("true")
+                || text.eq_ignore_ascii_case("false")
+        });
+    text.map(Some)
+        .ok_or_else(|| Error::Other(format!("{action} answered with an unreadable {name}")))
+}
+
 /// The `ETag` of a response: the one value of its `ETag` fields, if any.
 /// An entity tag names one representation
 /// (<https://www.rfc-editor.org/rfc/rfc9110#section-8.8.3>): the same value

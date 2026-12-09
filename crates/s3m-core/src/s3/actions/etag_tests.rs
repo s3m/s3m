@@ -5,7 +5,7 @@
 
 use super::{
     HeadObject, PutObject, PutObjectAcl, PutObjectReader, StreamPart, UploadPart, UploadPartReader,
-    response_etag,
+    response_etag, response_text,
 };
 use crate::s3::{Credentials, Region, RequestOptions, S3, error::Error};
 use anyhow::{Result, bail, ensure};
@@ -211,5 +211,39 @@ fn the_etag_of_an_answer_is_its_one_value() -> Result<()> {
     ensure!(matches!(of(&["\"a,b\""]), Ok(Some(_))));
     ensure!(matches!(of(&["W/\"a\""]), Ok(Some(_))));
     ensure!(matches!(of(&["abc"]), Ok(Some(_))));
+    Ok(())
+}
+
+/// A version id or a delete marker flag, when present, is one value that
+/// can be read and is not blank; a flag is `true` or `false`.
+#[test]
+fn a_version_or_a_flag_is_read_as_it_is_or_refused() -> Result<()> {
+    let of = |name: &'static str, values: &[&[u8]]| {
+        let mut headers = HeaderMap::new();
+        for value in values {
+            headers.append(name, HeaderValue::from_bytes(value)?);
+        }
+        Ok::<_, anyhow::Error>(
+            response_text(&headers, name, "Test").map(|text| text.map(str::to_string)),
+        )
+    };
+    let version = "x-amz-version-id";
+    let marker = "x-amz-delete-marker";
+    ensure!(matches!(of(version, &[])?, Ok(None)));
+    ensure!(matches!(of(version, &[b"v1"])?, Ok(Some(ref v)) if v == "v1"));
+    ensure!(matches!(of(version, &[b"v1", b"v1"])?, Ok(Some(ref v)) if v == "v1"));
+    for refused in [&[&b""[..]][..], &[b"  "], &[b"\xff"], &[b"v1", b"v2"]] {
+        ensure!(of(version, refused)?.is_err(), "{refused:?}");
+    }
+    ensure!(matches!(of(marker, &[b"true"])?, Ok(Some(ref v)) if v == "true"));
+    ensure!(matches!(of(marker, &[b"FALSE"])?, Ok(Some(ref v)) if v == "FALSE"));
+    for refused in [
+        &[&b"true, false"[..]][..],
+        &[b"yes"],
+        &[b""],
+        &[b"true", b"false"],
+    ] {
+        ensure!(of(marker, refused)?.is_err(), "{refused:?}");
+    }
     Ok(())
 }
