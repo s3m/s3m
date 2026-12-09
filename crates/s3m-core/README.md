@@ -54,6 +54,13 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
+`GetObject::new(key, None).range(start..end)?` reads only those bytes
+(`start..` reads to the end of the object, and a range that ends past it is
+answered up to its end). The answer has to be `206 Partial Content` from the
+range's first byte (`Content-Range`): a server that answers the whole object,
+or from another byte, is an error. A range of a part (`part_number`) is refused
+before any request.
+
 Errors are matchable — e.g. distinguish a missing object from an auth failure:
 
 ```rust

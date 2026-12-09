@@ -39,6 +39,10 @@ async fn object(s3: &S3, key: &str) -> Vec<u8> {
         .request(s3, &RequestOptions::default())
         .await
         .expect("get the object");
+    body_of(response).await
+}
+
+async fn body_of(response: reqwest::Response) -> Vec<u8> {
     response
         .bytes_stream()
         .try_fold(Vec::new(), |mut all, chunk| async move {
@@ -150,4 +154,55 @@ async fn an_object_is_created_only_where_none_is() {
         .await
         .expect("replace without the condition");
     assert_eq!(object(&s3, "key").await, second);
+}
+
+/// A range gives exactly its bytes, at the start, in the middle and at the end
+/// of an object, up to its end when it is open or ends past it; one that starts
+/// past its end is `416` / `InvalidRange`.
+#[tokio::test]
+async fn a_range_of_an_object_is_read() {
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "range").await;
+    let s3 = client(&rustfs, &bucket.name);
+    let options = RequestOptions::default();
+    let all = content(300 * 1024 + 5);
+    let length = u64::try_from(all.len()).unwrap();
+    PutObjectReader::new("key", Cursor::new(all.clone()), length, sha256(&all))
+        .request(&s3, &options)
+        .await
+        .expect("upload");
+
+    for range in [0..1, 0..10, 1000..200_000, length - 7..length, 0..length] {
+        let response = GetObject::new("key", None)
+            .range(range.clone())
+            .unwrap()
+            .request(&s3, &options)
+            .await
+            .expect("get a range");
+        let wanted = all
+            .get(usize::try_from(range.start).unwrap()..usize::try_from(range.end).unwrap())
+            .unwrap();
+        assert_eq!(body_of(response).await, wanted, "{range:?}");
+    }
+    let tail = all.get(all.len() - 7..).unwrap();
+    for get in [
+        GetObject::new("key", None).range(length - 7..),
+        GetObject::new("key", None).range(length - 7..length + 100),
+    ] {
+        let response = get
+            .unwrap()
+            .request(&s3, &options)
+            .await
+            .expect("get the tail");
+        assert_eq!(body_of(response).await, tail);
+    }
+
+    let error = GetObject::new("key", None)
+        .range(length..length + 10)
+        .unwrap()
+        .request(&s3, &options)
+        .await
+        .expect_err("a range past the end was read");
+    assert_eq!(error.status(), Some(416), "{error}");
+    assert_eq!(error.code(), Some("InvalidRange"), "{error}");
 }

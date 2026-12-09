@@ -1,3 +1,4 @@
+use crate::s3::error::Error;
 use crate::s3::error::Result;
 use crate::s3::{
     S3,
@@ -5,8 +6,11 @@ use crate::s3::{
     options::RequestOptions,
     request, tools,
 };
-use reqwest::Method;
-use std::collections::BTreeMap;
+use reqwest::{Method, StatusCode};
+use std::{
+    collections::BTreeMap,
+    ops::{Bound, RangeBounds},
+};
 
 #[derive(Debug, Default)]
 pub struct GetObject<'a> {
@@ -14,6 +18,9 @@ pub struct GetObject<'a> {
     pub part_number: Option<String>,
     pub version_id: Option<String>,
     pub response_cache_control: Option<String>,
+    /// The first byte of the range and its `Range` header (`bytes=<first>-<last>`,
+    /// or `bytes=<first>-` to the end), set by [`GetObject::range`].
+    range: Option<(u64, String)>,
 }
 
 impl<'a> GetObject<'a> {
@@ -26,10 +33,53 @@ impl<'a> GetObject<'a> {
         }
     }
 
+    /// Read only the bytes of `range` (`start..end`, `start..=last`, or
+    /// `start..` to the end of the object): the server answers `206 Partial
+    /// Content` with them, or `416` / `InvalidRange` when the object does not
+    /// have the first byte. A range that ends past the object is answered up
+    /// to its end, so with fewer bytes. Not with `part_number`: the server
+    /// refuses the two together.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html>
+    ///
     /// # Errors
     ///
-    /// Will return `Err` if can not make the request
+    /// Will return `Err` if `range` is empty: a request cannot ask for no bytes.
+    pub fn range(mut self, range: impl RangeBounds<u64>) -> Result<Self> {
+        let empty = || Error::Other("the range has no bytes to read".to_string());
+        let first = match range.start_bound() {
+            Bound::Included(&first) => first,
+            Bound::Excluded(&before) => before.checked_add(1).ok_or_else(empty)?,
+            Bound::Unbounded => 0,
+        };
+        // On the wire, the last byte is part of the range.
+        let last = match range.end_bound() {
+            Bound::Included(&last) => Some(last),
+            Bound::Excluded(&end) => Some(end.checked_sub(1).ok_or_else(empty)?),
+            Bound::Unbounded => None,
+        };
+        let header = match last {
+            Some(last) if last < first => return Err(empty()),
+            Some(last) => format!("bytes={first}-{last}"),
+            None => format!("bytes={first}-"),
+        };
+        self.range = Some((first, header));
+        Ok(self)
+    }
+
+    /// # Errors
+    ///
+    /// Will return `Err` if can not make the request, if it asks for a range
+    /// of a part (`part_number`), or if a request for a range is not answered
+    /// with that range (`206 Partial Content`).
     pub async fn request(&self, s3: &S3, globals: &RequestOptions) -> Result<reqwest::Response> {
+        // S3 refuses the two together; one that took the part for the range
+        // would answer the whole part.
+        if self.range.is_some() && self.part_number.is_some() {
+            return Err(Error::Other(
+                "a range and a part number cannot be read together".to_string(),
+            ));
+        }
         let (url, headers) = &self.sign(s3, tools::sha256_digest("").as_ref(), None, None)?;
 
         let response = request::send_request(
@@ -43,11 +93,44 @@ impl<'a> GetObject<'a> {
         )
         .await?;
 
-        if response.status().is_success() {
-            Ok(response)
-        } else {
-            Err(response_error(response).await)
+        if !response.status().is_success() {
+            return Err(response_error(response).await);
         }
+        if let Some((first, _)) = &self.range {
+            answers_range(&response, *first)?;
+        }
+        Ok(response)
+    }
+}
+
+/// A request for a range is answered with the bytes from its first one: `206
+/// Partial Content`, with a `Content-Range` that starts there. A server that
+/// does not do ranges answers the whole object, with `200`.
+///
+/// <https://www.rfc-editor.org/rfc/rfc9110#name-206-partial-content>
+fn answers_range(response: &reqwest::Response, first: u64) -> Result<()> {
+    if response.status() != StatusCode::PARTIAL_CONTENT {
+        return Err(Error::Other(format!(
+            "the server answered {} to a request for a range, not 206 Partial Content",
+            response.status()
+        )));
+    }
+    let content_range = response
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|value| value.to_str().ok());
+    // `bytes <first>-<last>/<length or *>`
+    let starts_at = content_range
+        .and_then(|value| value.strip_prefix("bytes "))
+        .and_then(|value| value.split_once('-'))
+        .and_then(|(start, _)| start.parse::<u64>().ok());
+    if starts_at == Some(first) {
+        Ok(())
+    } else {
+        Err(Error::Other(format!(
+            "the server answered a request for a range from byte {first} with Content-Range {}",
+            content_range.unwrap_or("(none)")
+        )))
     }
 }
 
@@ -58,7 +141,9 @@ impl Action for GetObject<'_> {
     }
 
     fn headers(&self) -> Option<BTreeMap<&str, &str>> {
-        None
+        self.range
+            .as_ref()
+            .map(|(_, range)| BTreeMap::from([("range", range.as_str())]))
     }
 
     fn path(&self) -> Option<Vec<&str>> {
@@ -165,5 +250,171 @@ mod tests {
                 .unwrap()
                 .starts_with("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE")
         );
+    }
+
+    fn loopback_s3(endpoint: String) -> S3 {
+        S3::new(
+            &Credentials::new("test", &SecretString::new("test".into())),
+            &Region::custom("test", endpoint),
+            Some("bucket".into()),
+            false,
+        )
+    }
+
+    /// A range is sent, signed, with its last byte included; an empty one is
+    /// refused before any request.
+    #[test]
+    fn test_range_header() {
+        let s3 = loopback_s3("http://127.0.0.1:1".into());
+        for (action, header) in [
+            (GetObject::new("key", None).range(0..10), "bytes=0-9"),
+            (GetObject::new("key", None).range(5..6), "bytes=5-5"),
+            (GetObject::new("key", None).range(7..=8), "bytes=7-8"),
+            (GetObject::new("key", None).range(42..), "bytes=42-"),
+            (GetObject::new("key", None).range(..3), "bytes=0-2"),
+            (
+                GetObject::new("key", None).range((Bound::Excluded(4), Bound::Included(6))),
+                "bytes=5-6",
+            ),
+        ] {
+            let (_, headers) = action
+                .unwrap()
+                .sign(&s3, tools::sha256_digest("").as_ref(), None, None)
+                .unwrap();
+            assert_eq!(headers.get("range").map(String::as_str), Some(header));
+            assert!(headers["authorization"].contains("range"));
+        }
+        let (_, headers) = GetObject::new("key", None)
+            .sign(&s3, tools::sha256_digest("").as_ref(), None, None)
+            .unwrap();
+        assert!(!headers.contains_key("range"));
+        for empty in [3..3, 0..0] {
+            assert!(GetObject::new("key", None).range(empty).is_err());
+        }
+        assert!(GetObject::new("key", None).range(..0).is_err());
+        assert!(
+            GetObject::new("key", None)
+                .range((Bound::Included(5), Bound::Included(4)))
+                .is_err()
+        );
+        assert!(
+            GetObject::new("key", None)
+                .range((Bound::Excluded(u64::MAX), Bound::Unbounded))
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_range_is_answered_with_its_bytes() {
+        let mut server = mockito::Server::new_async().await;
+        let s3 = loopback_s3(server.url());
+        let ranged = server
+            .mock("GET", "/bucket/key")
+            .match_header("range", "bytes=2-4")
+            .with_status(206)
+            .with_header("content-range", "bytes 2-4/10")
+            .with_body("cde")
+            .create_async()
+            .await;
+        let response = GetObject::new("key", None)
+            .range(2..5)
+            .unwrap()
+            .request(&s3, &RequestOptions::default())
+            .await
+            .unwrap();
+        ranged.assert_async().await;
+        assert_eq!(response.bytes().await.unwrap().as_ref(), b"cde");
+    }
+
+    /// A server that answers the whole object to a request for a range is
+    /// not taken for one that sent the range.
+    #[tokio::test]
+    async fn test_range_answered_whole_is_an_error() {
+        let mut server = mockito::Server::new_async().await;
+        let s3 = loopback_s3(server.url());
+        server
+            .mock("GET", "/bucket/key")
+            .with_status(200)
+            .with_body("abcdef")
+            .create_async()
+            .await;
+        let error = GetObject::new("key", None)
+            .range(2..5)
+            .unwrap()
+            .request(&s3, &RequestOptions::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("206 Partial Content"), "{error}");
+
+        // Without a range, the whole object is the answer, as before.
+        GetObject::new("key", None)
+            .request(&s3, &RequestOptions::default())
+            .await
+            .unwrap();
+    }
+
+    /// A range of a part is refused before any request.
+    #[tokio::test]
+    async fn test_range_of_a_part_is_refused() {
+        let mut server = mockito::Server::new_async().await;
+        let s3 = loopback_s3(server.url());
+        let never = server
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let mut action = GetObject::new("key", None).range(2..5).unwrap();
+        action.part_number = Some("1".into());
+        let error = action
+            .request(&s3, &RequestOptions::default())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("part number"), "{error}");
+        never.assert_async().await;
+    }
+
+    /// A `206` is the range only when its `Content-Range` starts at the range's
+    /// first byte.
+    #[tokio::test]
+    async fn test_range_answered_from_another_byte_is_an_error() {
+        for content_range in [Some("bytes 0-2/10"), Some("bytes */10"), None] {
+            let mut server = mockito::Server::new_async().await;
+            let s3 = loopback_s3(server.url());
+            let mut mock = server.mock("GET", "/bucket/key").with_status(206);
+            if let Some(content_range) = content_range {
+                mock = mock.with_header("content-range", content_range);
+            }
+            mock.with_body("abc").create_async().await;
+            let error = GetObject::new("key", None)
+                .range(2..5)
+                .unwrap()
+                .request(&s3, &RequestOptions::default())
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("from byte 2"),
+                "{content_range:?}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_range_past_the_object_is_invalid_range() {
+        let mut server = mockito::Server::new_async().await;
+        let s3 = loopback_s3(server.url());
+        server
+            .mock("GET", "/bucket/key")
+            .with_status(416)
+            .with_body("<Error><Code>InvalidRange</Code></Error>")
+            .create_async()
+            .await;
+        let error = GetObject::new("key", None)
+            .range(10..20)
+            .unwrap()
+            .request(&s3, &RequestOptions::default())
+            .await
+            .unwrap_err();
+        assert_eq!(error.status(), Some(416));
+        assert_eq!(error.code(), Some("InvalidRange"));
     }
 }
