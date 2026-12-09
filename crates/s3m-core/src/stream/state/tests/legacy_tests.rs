@@ -224,3 +224,60 @@ fn another_destination_can_start_when_the_locked_owner_becomes_readable() {
     repair.join().unwrap();
     assert_ne!(other.unwrap().path(), held.path());
 }
+
+/// The old key hashes the keys, the endpoint and the bucket as one string,
+/// so `<endpoint>` with the bucket `bucket` and `<endpoint>bucket` without
+/// one have the same key (#115). A client without a bucket never takes the
+/// upload up, nor one whose bucket is not the one its metadata names; it is
+/// kept, and the upload starts on its own.
+#[test]
+fn a_legacy_upload_is_taken_up_only_with_the_bucket_it_was_started_with() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    let region = "us-west-1".parse::<Region>().unwrap();
+    let credentials = Credentials::new(
+        "AKIAIOSFODNN7EXAMPLE",
+        &SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+    );
+    let bucketless = S3::new(
+        &credentials,
+        &Region::custom("us-west-1", format!("{}bucket", region.endpoint())),
+        None,
+        false,
+    );
+    assert_eq!(bucketless.hash(), f.s3.hash());
+
+    let other = Db::new(&bucketless, "key", &f.hash, 2, f.home.path()).unwrap();
+    assert_eq!(other.upload_id().unwrap(), None);
+    assert_ne!(other.path(), f.dir());
+    drop(other);
+    let legacy = Db::open_existing(&f.dir(), f.key("key", 2)).unwrap();
+    assert!(!crate::stream::upload_multipart::started_here(
+        &bucketless,
+        &legacy
+    ));
+    assert!(crate::stream::upload_multipart::started_here(
+        &f.s3, &legacy
+    ));
+    drop(legacy);
+    wait_for_state_lock(&f.dir());
+    let own = f.put("key", 2).unwrap();
+    assert_eq!(own.upload_id().unwrap().as_deref(), Some("uid-2"));
+    assert_eq!(own.path(), f.dir());
+    drop(own);
+    wait_for_state_lock(&f.dir());
+
+    // Named with another bucket in its metadata: not this client's either.
+    let mut metadata = load_metadata(&f.dir()).unwrap();
+    metadata.bucket = String::new();
+    write_metadata(f.home.path(), &metadata).unwrap();
+    let named = f.put("key", 2).unwrap();
+    assert_eq!(named.upload_id().unwrap(), None);
+    assert_ne!(named.path(), f.dir());
+    drop(named);
+    let legacy = Db::open_existing(&f.dir(), f.key("key", 2)).unwrap();
+    assert!(!crate::stream::upload_multipart::started_here(
+        &f.s3, &legacy
+    ));
+    assert_eq!(legacy.upload_id().unwrap().as_deref(), Some("uid-2"));
+}

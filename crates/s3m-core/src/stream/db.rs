@@ -178,15 +178,21 @@ impl Db {
                     old_dir.display(),
                     legacy::SHARED
                 );
-                return Ok(Self {
-                    storage,
-                    key: old_key,
-                    state_dir: old_dir,
-                });
+                // Not by a client the key cannot tell from the one that
+                // started it (#115): the upload is kept as it is, and this
+                // one starts on its own.
+                if legacy::may_have_started(metadata.as_ref(), &old_key, s3) {
+                    return Ok(Self {
+                        storage,
+                        key: old_key,
+                        state_dir: old_dir,
+                    });
+                }
+            } else {
+                // A completed key can still have a cached ETag and multipart ID.
+                // Carry only the ETag for the HEAD check into its own directory.
+                completed_etag = storage.get(format!("etag {old_key}"))?;
             }
-            // A completed key can still have a cached ETag and multipart ID.
-            // Carry only the ETag for the HEAD check into its own directory.
-            completed_etag = storage.get(format!("etag {old_key}"))?;
         }
 
         let db = Self::open(&state_dir, state_key)?;

@@ -863,14 +863,20 @@ impl std::error::Error for UploadGone {}
 
 /// New states identify the endpoint and bucket. Older state keys also depend on
 /// the credentials that were in use when the upload started.
-fn started_here(s3: &S3, db: &Db) -> bool {
+pub(crate) fn started_here(s3: &S3, db: &Db) -> bool {
     let Some((host, _)) = db.state_key().split_once(' ') else {
         return false;
     };
     if host.starts_with("v2-") {
         s3.matches_upload_host(host)
     } else {
+        // The hash cannot tell an endpoint from the start of a bucket.
         s3.hash().get(..8) == Some(host)
+            && crate::stream::legacy::may_have_started(
+                crate::stream::state::load_metadata(db.path()).ok().as_ref(),
+                db.state_key(),
+                s3,
+            )
     }
 }
 
@@ -2896,6 +2902,93 @@ mod tests {
             let db = Db::new(&s3, "key", "hash", 1, dir.path()).unwrap();
             assert_eq!(db.upload_id().unwrap(), None, "{endpoint}");
         }
+    }
+
+    /// A state of the earlier bucket-less form, opened by its key (as
+    /// `streams resume` does), is not known to be this client's: the
+    /// `NoSuchUpload` of its route does not erase it, and no abort is sent
+    /// (#115), as for an upload started on another host (#84).
+    #[tokio::test]
+    async fn an_ambiguous_bucketless_state_opened_by_its_key_is_kept() {
+        let mut server = Server::new_async().await;
+        let base = format!("{}/base", server.url());
+        let s3 = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", &base),
+            None,
+            false,
+        );
+        let gone = server
+            .mock("PUT", "/base/key")
+            .match_query(Matcher::Any)
+            .with_status(404)
+            .with_body(NO_SUCH_UPLOAD)
+            .expect_at_least(1)
+            .create_async()
+            .await;
+        let mut nothing = Vec::new();
+        for method in ["POST", "DELETE"] {
+            nothing.push(
+                server
+                    .mock(method, Matcher::Any)
+                    .match_query(Matcher::Any)
+                    .expect(0)
+                    .create_async()
+                    .await,
+            );
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let old = format!(
+            "v2-{} key checksum",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("endpoint", &base)
+                .append_pair("bucket", "")
+                .finish()
+        );
+        let path = Db::state_dir(dir.path(), "v2-old");
+        std::fs::create_dir_all(&path).unwrap();
+        let db = Db::open_existing(&path, old).unwrap();
+        db.save_upload_id("original").unwrap();
+        let uploaded = Part::new(1, 0, 4, None).set_etag("\"p1\"".to_string());
+        db.db_uploaded()
+            .unwrap()
+            .insert(
+                1_u16.to_be_bytes(),
+                to_bytes::<RkyvError>(&uploaded).unwrap().as_slice(),
+            )
+            .unwrap();
+        assert!(!super::started_here(&s3, &db));
+
+        let error = upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path()))
+            .await
+            .unwrap_err()
+            .to_string();
+
+        gone.assert_async().await;
+        for mock in nothing {
+            mock.assert_async().await;
+        }
+        assert!(error.contains("its saved state was kept"), "{error}");
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("original"));
+        assert_eq!(db.db_uploaded().unwrap().len(), 1);
+
+        // With a bucket, the earlier form is the client's still.
+        let named = s3.with_bucket(Some("b".into()));
+        let key = format!(
+            "v2-{} key checksum",
+            url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("endpoint", &format!("{base}/"))
+                .append_pair("bucket", "b")
+                .finish()
+        );
+        let path = Db::state_dir(dir.path(), "v2-named");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(super::started_here(
+            &named,
+            &Db::open_existing(&path, key).unwrap()
+        ));
     }
 
     #[test]

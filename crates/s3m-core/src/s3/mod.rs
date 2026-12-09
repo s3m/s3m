@@ -197,10 +197,13 @@ impl S3 {
         let Some(fields) = saved.strip_prefix("v2-") else {
             return false;
         };
+        // A key of the earlier two-field form is this client's only with a
+        // bucket: without one it named three routes as one (#115), and is
+        // never taken for any of them.
         let mut pairs = url::form_urlencoded::parse(fields.as_bytes());
         matches!((pairs.next(), pairs.next(), pairs.next()),
             (Some((name, endpoint)), Some((field, bucket)), None)
-                if name == "endpoint" && field == "bucket"
+                if name == "endpoint" && field == "bucket" && !bucket.is_empty()
                 && Self::encode_upload_host(&endpoint, &bucket, true) == current)
     }
 

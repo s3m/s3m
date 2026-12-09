@@ -51,6 +51,25 @@ pub(super) fn unfinished_owners(
     Ok(unfinished)
 }
 
+/// Whether the upload of the pre-v2 `key` may have been started by `s3`.
+/// The key hashes the keys, the endpoint and the bucket as one string (see
+/// `S3::hash`), so `<endpoint>` with the bucket `bucket` and
+/// `<endpoint>bucket` without one have the same key: a client without a
+/// bucket never takes one up, and a client with one does not where the
+/// metadata names the upload with another bucket.
+pub(crate) fn may_have_started(
+    metadata: Option<&StreamMetadata>,
+    key: &str,
+    s3: &crate::s3::S3,
+) -> bool {
+    let Some(bucket) = s3.bucket() else {
+        return false;
+    };
+    metadata
+        .filter(|metadata| metadata.db_key == key)
+        .is_none_or(|metadata| metadata.bucket == bucket)
+}
+
 pub(super) fn is_complete(db: &sled::Db, key: &str) -> sled::Result<bool> {
     Ok(db.contains_key(format!("etag {key}"))? && !db.contains_key(format!("abort {key}"))?)
 }
