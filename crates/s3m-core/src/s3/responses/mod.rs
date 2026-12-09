@@ -19,6 +19,16 @@ where
     }
 }
 
+/// A count, or `None` when it is empty or not a number: a malformed count
+/// must not make the whole answer unreadable.
+fn lenient_count<'de, D>(d: D) -> Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let text = Option::<String>::deserialize(d)?;
+    Ok(text.and_then(|text| text.trim().parse().ok()))
+}
+
 /// Owner information for the object
 #[derive(Deserialize, Debug, Clone, Default)]
 pub struct Owner {
@@ -102,9 +112,10 @@ pub struct ListBucketResult {
     pub is_truncated: bool,
     #[serde(rename = "NextContinuationToken", default)]
     pub next_continuation_token: Option<String>,
-    #[serde(rename = "KeyCount", default)]
+    #[serde(rename = "KeyCount", default, deserialize_with = "lenient_count")]
     /// How many keys the page says it returns (`Contents` and `CommonPrefixes`
-    /// together), or `None` when the server leaves it out. `contents` is empty
+    /// together), or `None` when the server leaves it out or it is not a
+    /// number (the page is still read). `contents` is empty
     /// both on an empty page and on one whose entries were not read: a caller
     /// that acts on absence checks this count against what it got.
     /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html>
@@ -611,6 +622,21 @@ NextContinuationToken: null
         assert!(unread.contents.is_empty());
 
         assert_eq!(page("").key_count, None);
+
+        // A malformed count is no count, and the page is still read.
+        for malformed in [
+            "<KeyCount/>",
+            "<KeyCount></KeyCount>",
+            "<KeyCount>-1</KeyCount>",
+            "<KeyCount>abc</KeyCount>",
+        ] {
+            let read = page(&format!(
+                "{malformed}<Contents><Key>a</Key><Size>1</Size><LastModified>2026-12-09T00:00:00.000Z</LastModified></Contents>"
+            ));
+            assert_eq!(read.key_count, None, "{malformed}");
+            assert_eq!(read.contents.len(), 1, "{malformed}");
+        }
+        assert_eq!(page("<KeyCount> 3 </KeyCount>").key_count, Some(3));
     }
 
     #[test]

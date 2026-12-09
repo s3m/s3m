@@ -182,6 +182,7 @@ with a struct literal (compiler error E0063, missing fields):
 - `ListBuckets` gained `continuation_token`.
 - `ListMultipartUploads` gained `prefix`, `key_marker` and `upload_id_marker`.
 - `ListAllMyBucketsResult` gained `continuation_token`.
+- `ListBucketResult` gained `key_count`.
 
 Every `new(max)` constructor keeps its signature, and the max-* fields remain
 per-request page limits. Each action still sends exactly one request, so
