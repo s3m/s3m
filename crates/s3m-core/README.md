@@ -135,7 +135,7 @@ with `AbortMultipartUpload::request_if_open` (Cloudflare R2 has aborted the
 upload already). An unsigned `UploadPartReader` sends the part's
 `x-amz-checksum-sha256`: on AWS, create the upload with
 `ChecksumAlgorithm::Sha256` and give each part's checksum on completion; R2
-refuses checksums on parts.
+answers a SHA-256 checksum on a part with `501 NotImplemented`.
 
 `if_none_match()` on `PutObjectReader` or `PutObject` stores the object only if
 no object is at its key (`If-None-Match: *`); a refusal is

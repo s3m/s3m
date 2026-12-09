@@ -11,9 +11,10 @@
 //! An unsigned request (`no_sign_request`) carries the SHA-256 as
 //! `x-amz-checksum-sha256`, for the server to check the part. AWS then wants
 //! the upload created with `ChecksumAlgorithm::Sha256` (`CreateMultipartUpload`)
-//! and each part's checksum given on completion (`Part::checksum`); Cloudflare
-//! R2 refuses checksums on parts (`501 NotImplemented`), so an unsigned
-//! multipart upload does not work there. Signed requests send no checksum
+//! and each part's checksum given on completion (`Part::checksum`). Cloudflare
+//! R2 answers a SHA-256 checksum on a part with `501 NotImplemented` (it takes
+//! CRC32 and CRC32C ones), so an unsigned upload through this reader does not
+//! work there. Signed requests send no checksum
 //! header: the signature covers the digest.
 //!
 //! <https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html>
