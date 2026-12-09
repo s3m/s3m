@@ -133,7 +133,13 @@ impl Transport {
     pub(super) async fn send(&self, request: RequestBuilder) -> Result<Response> {
         let request = request.build()?;
         let method = request.method().clone();
-        let ranged = request.headers().contains_key(RANGE);
+        // A part of the object is asked for: a range, or a part of a
+        // multipart object (`partNumber`), which S3 answers with a 206.
+        let partial = request.headers().contains_key(RANGE)
+            || request
+                .url()
+                .query_pairs()
+                .any(|(key, _)| key == "partNumber");
         let url = request.url().clone();
         let endpoint = endpoint_authority(&url).to_string();
         let transport_error = |source: hyper_util::client::legacy::Error| {
@@ -185,7 +191,7 @@ impl Transport {
             }
         };
         let status = response.status();
-        if self.strict && !documented_success(&method, ranged, status) {
+        if self.strict && !documented_success(&method, partial, status) {
             return Err(Error::Other(format!(
                 "S3 answered {method} at {endpoint} with {status}, which does not say it was done"
             )));
@@ -196,13 +202,18 @@ impl Transport {
 
 /// Whether `status` is an answer a strict client takes: anything but a 2xx
 /// (an error is told as before), `200`, `204` to a DELETE, or `206` to a GET
-/// with a `Range`. Another 2xx, such as `202 Accepted`, says the request was
+/// or a HEAD that asks for a part of the object (a `Range`, or a
+/// `partNumber`). Another 2xx, such as `202 Accepted`, says the request was
 /// received, not done.
-fn documented_success(method: &Method, ranged: bool, status: StatusCode) -> bool {
+/// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html>
+/// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>
+fn documented_success(method: &Method, partial: bool, status: StatusCode) -> bool {
     !status.is_success()
         || status == StatusCode::OK
         || (status == StatusCode::NO_CONTENT && method == Method::DELETE)
-        || (status == StatusCode::PARTIAL_CONTENT && ranged && method == Method::GET)
+        || (status == StatusCode::PARTIAL_CONTENT
+            && partial
+            && (method == Method::GET || method == Method::HEAD))
 }
 
 #[derive(Clone)]

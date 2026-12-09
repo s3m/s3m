@@ -115,3 +115,45 @@ async fn a_strict_client_takes_206_only_for_a_ranged_get() -> Result<()> {
     );
     Ok(())
 }
+
+/// A part of a multipart object is a part of it: a strict client takes the
+/// 206 of a GET or a HEAD that asks for one (`partNumber`), and still refuses
+/// a 206 to a whole HEAD.
+#[tokio::test]
+async fn a_strict_client_takes_206_for_a_part() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let part = mockito::Matcher::UrlEncoded("partNumber".into(), "2".into());
+    server
+        .mock("GET", "/bucket/key")
+        .match_query(part.clone())
+        .with_status(206)
+        .with_header("content-range", "bytes 5-9/10")
+        .with_body("fghij")
+        .create_async()
+        .await;
+    for query in [part, mockito::Matcher::Missing] {
+        server
+            .mock("HEAD", "/bucket/key")
+            .match_query(query)
+            .with_status(206)
+            .with_header("etag", "\"e-2\"")
+            .with_header("content-length", "5")
+            .with_header("last-modified", "Wed, 09 Dec 2026 00:00:00 GMT")
+            .create_async()
+            .await;
+    }
+    let s3 = client(server.url()).strict_status();
+
+    let mut get = GetObject::new("key", None);
+    get.part_number = Some("2".into());
+    ensure!(get.request(&s3, &RequestOptions::default()).await?.status() == 206);
+
+    let mut head = HeadObject::new("key", None);
+    head.part_number = Some("2".into());
+    head.request(&s3).await?;
+    ensure!(
+        HeadObject::new("key", None).request(&s3).await.is_err(),
+        "a strict client took a 206 to a whole HEAD"
+    );
+    Ok(())
+}

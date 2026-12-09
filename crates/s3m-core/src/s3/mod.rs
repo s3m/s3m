@@ -103,8 +103,9 @@ impl S3 {
     }
 
     /// The same client, taking an answer of its S3 actions as success only
-    /// when it is the status the operation documents: `200`, `204` to a
-    /// DELETE, or `206` to a ranged GET. Another 2xx, such as `202 Accepted`
+    /// when it is `200` (also to a DELETE), `204` to a DELETE, or `206` to a
+    /// GET or a HEAD that asks for a part of the object (a `Range` or a
+    /// `partNumber`). Another 2xx, such as `202 Accepted`
     /// from a gateway that queues requests, says the request was received, not
     /// done: it is an error. [`S3::new`] takes any 2xx. Direct requests through
     /// [`S3::client`] are not checked.

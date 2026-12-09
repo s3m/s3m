@@ -110,9 +110,10 @@ for an endpoint whose traffic has to stay where it is, such as plain http on a
 loopback address.
 
 A client takes any 2xx answer as success. `S3::strict_status()` gives one that
-takes only the status the operation documents (`200`, `204` to a DELETE, `206`
-to a ranged GET), for a caller that records what it is told was done: a
-`202 Accepted` from a gateway that queues requests is then an error.
+takes only `200`, `204` to a DELETE, and `206` to a GET or a HEAD that asks for
+a part of the object (a `Range` or a `partNumber`), for a caller that records
+what it is told was done: a `202 Accepted` from a gateway that queues requests
+is then an error. A `200` to a DELETE is taken, although AWS documents `204`.
 
 ### Uploading from a reader
 
