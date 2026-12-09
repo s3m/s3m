@@ -13,6 +13,7 @@ fn client(endpoint: String) -> S3 {
         Some("bucket".into()),
         false,
     )
+    .without_proxy()
 }
 
 async fn head_answered(status: usize) -> Result<(mockito::ServerGuard, S3)> {

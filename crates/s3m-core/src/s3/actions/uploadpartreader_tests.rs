@@ -12,6 +12,7 @@ fn loopback_s3(endpoint: String, no_sign_request: bool) -> S3 {
         Some("bucket".into()),
         no_sign_request,
     )
+    .without_proxy()
 }
 
 /// Bytes that are not text, longer than several frames of the framing size.

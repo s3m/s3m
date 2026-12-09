@@ -12,6 +12,7 @@ fn loopback_s3(endpoint: String) -> S3 {
         Some("bucket".into()),
         false,
     )
+    .without_proxy()
 }
 
 /// Bytes that are not text, longer than several chunks of the framing size.
@@ -76,7 +77,8 @@ async fn an_unsigned_upload_carries_its_digest_as_a_checksum() -> Result<()> {
         &Region::custom("test", server.url()),
         Some("bucket".into()),
         true,
-    );
+    )
+    .without_proxy();
     let bytes = body(1000);
     let digest = sha256(&bytes);
     let put = server

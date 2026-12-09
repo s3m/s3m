@@ -259,6 +259,7 @@ mod tests {
             Some("bucket".into()),
             false,
         )
+        .without_proxy()
     }
 
     /// A range is sent, signed, with its last byte included; an empty one is

@@ -90,6 +90,10 @@ jobs:
       - name: test (s3m-core without default features)
         run: cargo test -p s3m-core --lib --no-default-features
 
+      # A client without a proxy, in a process whose environment names one.
+      - name: test (s3m-core without a proxy)
+        run: cargo test -p s3m-core --test without_proxy_env
+
   test-portable:
     name: Test (Portable)
     strategy:

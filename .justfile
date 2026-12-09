@@ -6,6 +6,8 @@ test-unit:
   cargo test --workspace --lib
   # s3m-core without its default `stream` feature: the S3 client alone.
   cargo test -p s3m-core --lib --no-default-features
+  # A client without a proxy, in a process whose environment names one.
+  cargo test -p s3m-core --test without_proxy_env
 
 # Start RustFS container with Podman for integration tests
 container:

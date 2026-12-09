@@ -342,7 +342,8 @@ mod tests {
             &Region::custom("test", server.url()),
             Some("bucket".into()),
             false,
-        );
+        )
+        .without_proxy();
         let refused = server
             .mock("POST", "/bucket/key")
             .match_query(mockito::Matcher::UrlEncoded(
