@@ -50,7 +50,9 @@ impl From<BodyError> for Error {
 /// bytes: before reading when its `Content-Length` says so, otherwise once
 /// the bytes read pass it. S3 answers in UTF-8: text that is not is read
 /// lossily, as `Response::text` does without reqwest's `charset` feature (the
-/// `charset` of a `Content-Type` is not followed).
+/// `charset` of a `Content-Type` is not followed). The limit counts the bytes
+/// read: each byte that is not UTF-8 becomes U+FFFD, three bytes, so the text
+/// of such an answer can be up to three times as long.
 pub(crate) async fn text_within(mut response: Response, limit: usize) -> Result<String, BodyError> {
     let declared = response.content_length();
     if declared.is_some_and(|len| usize::try_from(len).map_or(true, |len| len > limit)) {
