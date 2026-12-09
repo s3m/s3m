@@ -159,7 +159,10 @@ impl<'a> Signature<'a> {
         } else {
             key
         };
-        crate::s3::actions::push_segments(&mut url, key.split('/'))?;
+        // The root itself (`/`, or no key) is the path as it is.
+        if !(url.path() == "/" && key.is_empty()) {
+            crate::s3::actions::push_segments(&mut url, key.split('/'))?;
+        }
 
         let scope = format!(
             "{}/{}/{}/aws4_request",
@@ -368,6 +371,41 @@ mod tests {
             "https://examplebucket.s3.amazonaws.com/test.txt?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=AKIAIOSFODNN7EXAMPLE%2F20130524%2Fus-east-1%2Fs3%2Faws4_request&X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host&X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404",
             &rs
         );
+    }
+
+    /// On an endpoint without a bucket in its path, the root (`/` or no
+    /// key) is presigned as the root, and `/file` as `file`; `//file` is
+    /// refused, as it would be sent as `/file` (#113).
+    #[test]
+    fn test_presigned_url_at_the_root() {
+        let credentials = Credentials::new(
+            "AKIAIOSFODNN7EXAMPLE",
+            &SecretString::new("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY".into()),
+        );
+        let region = Region::Custom {
+            name: "us-east-1".to_string(),
+            endpoint: "examplebucket.s3.amazonaws.com".to_string(),
+        };
+        let s3 = S3::new(&credentials, &region, None, false);
+        let path = |key: &str| {
+            Signature::new(&s3, "s3", Method::GET)
+                .and_then(|mut sign| sign.presigned_url(key, 60))
+                .map(|url| url.split('?').next().unwrap_or_default().to_string())
+        };
+        assert_eq!(
+            path("/").unwrap(),
+            "https://examplebucket.s3.amazonaws.com/"
+        );
+        assert_eq!(path("").unwrap(), "https://examplebucket.s3.amazonaws.com/");
+        assert_eq!(
+            path("/file").unwrap(),
+            "https://examplebucket.s3.amazonaws.com/file"
+        );
+        assert_eq!(
+            path("file").unwrap(),
+            "https://examplebucket.s3.amazonaws.com/file"
+        );
+        assert!(path("//file").is_err());
     }
 
     #[test]

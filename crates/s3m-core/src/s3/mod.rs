@@ -230,11 +230,20 @@ impl S3 {
                     "the bucket name {bucket:?} cannot be sent as it is"
                 )));
             }
-            base.path_segments_mut()
-                .map_err(|()| {
-                    crate::s3::error::Error::Other("the endpoint cannot have a path".into())
-                })?
-                .pop_if_empty();
+            // Every trailing slash of the endpoint goes, as the state of a
+            // multipart upload takes the endpoint without them: `/prefix/`
+            // and `/prefix//` name the same route.
+            while base.path().len() > 1 && base.path().ends_with('/') {
+                let before = base.path().len();
+                base.path_segments_mut()
+                    .map_err(|()| {
+                        crate::s3::error::Error::Other("the endpoint cannot have a path".into())
+                    })?
+                    .pop_if_empty();
+                if base.path().len() == before {
+                    break;
+                }
+            }
             actions::push_segments(&mut base, [bucket.as_str()])?;
         }
         Ok(base)
@@ -290,6 +299,10 @@ mod tests {
             ("http://h:9000/", "bucket", "/bucket"),
             ("http://h:9000/prefix", "bucket", "/prefix/bucket"),
             ("http://h:9000/prefix/", "bucket", "/prefix/bucket"),
+            ("http://h:9000/prefix//", "bucket", "/prefix/bucket"),
+            ("http://h:9000/prefix///", "bucket", "/prefix/bucket"),
+            ("http://h:9000//", "bucket", "/bucket"),
+            ("http://h:9000/a//b/", "bucket", "/a//b/bucket"),
             ("http://h:9000", "my.bucket-1", "/my.bucket-1"),
             ("http://h:9000", "my%20b", "/my%2520b"),
             ("http://h:9000", "a\\b", "/a%5Cb"),
