@@ -255,6 +255,29 @@ impl Db {
         })
     }
 
+    /// The state of this file for the route of `s3` alone (its endpoint and bucket):
+    /// unlike [`Db::new`], it never takes up the state of another route or a pre-v2
+    /// one. A single PUT, which has no parts to resume, uses it when the state that
+    /// [`Db::new`] gives is not its own ([`Db::is_own`]), and leaves that one as it is.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` if the state cannot be opened or made.
+    pub fn own(s3: &S3, key: &str, checksum: &str, mtime: u128, path: &Path) -> Result<Self> {
+        let state_key = format!("{} {key} {mtime}", s3.upload_host());
+        let state_dir = Self::destination_dir(path, checksum, &state_key);
+        Self::open(&state_dir, state_key)
+    }
+
+    /// Whether `s3` can tell that the upload saved here was started with it: a state
+    /// of its own route, or a pre-v2 state whose metadata names this key with its
+    /// bucket. Only such an upload is cleared, aborted or replaced by it (#115); any
+    /// other is kept, for the host it was started with.
+    #[must_use]
+    pub fn is_own(&self, s3: &S3) -> bool {
+        crate::stream::upload_multipart::started_here(s3, self)
+    }
+
     /// The directory holding this upload's database and metadata.
     #[must_use]
     pub fn path(&self) -> &Path {

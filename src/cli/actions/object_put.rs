@@ -9,7 +9,7 @@ use crate::{
     stream::{
         FileStreamUpload, StreamAbortFailed,
         db::Db,
-        state::{StreamMetadata, StreamMode, load_metadata, write_metadata},
+        state::{StreamMetadata, StreamMode, write_metadata},
         upload_compressed::stream_compressed,
         upload_compressed_encrypted::stream_compressed_encrypted,
         upload_default::{UploadRequest, upload},
@@ -262,6 +262,23 @@ async fn handle_standard_file_upload(
         &request.s3m_dir,
     )
     .context("could not open upload state")?;
+    // A single PUT has no parts to resume: it never takes up a saved upload this
+    // client cannot tell is its own (#115), which stays as it is for the host it
+    // was started with, and goes in the state of its own route.
+    let db = if local_file.size <= part_size && !db.is_own(s3) {
+        // Let go of it first: another client may be waiting to open it.
+        drop(db);
+        Db::own(
+            s3,
+            &request.key,
+            &blake3_checksum,
+            local_file.mtime,
+            &request.s3m_dir,
+        )
+        .context("could not open upload state")?
+    } else {
+        db
+    };
 
     maybe_write_stream_metadata(
         &request,
@@ -330,6 +347,11 @@ async fn handle_standard_file_upload(
 }
 
 async fn abort_replaced_multipart_upload(s3: &S3, host: &str, key: &str, db: &Db) {
+    // Only an upload this client started is aborted (#115): another one may still be
+    // open where it was started, and an answer from here says nothing of it.
+    if !db.is_own(s3) {
+        return;
+    }
     let upload_id = match db.upload_id() {
         Ok(Some(upload_id)) => upload_id,
         Ok(None) => return,
@@ -417,12 +439,10 @@ fn maybe_write_stream_metadata(
         .file_name()
         .and_then(|id| id.to_str())
         .context("invalid stream state directory name")?;
-    // Only the legacy file-hash directory needs to identify its owner during a
-    // single PUT. Keep matching multipart metadata, including its original part size.
-    if local_file.size <= part_size
-        && (id != blake3_checksum
-            || load_metadata(db.path()).is_ok_and(|m| m.db_key == db.state_key()))
-    {
+    // A single PUT has no parts to resume. A pre-v2 directory (named by the file's
+    // hash) keeps the metadata it has: what this client wrote there would name it as
+    // the one that started the upload, which only that metadata can tell (#115).
+    if local_file.size <= part_size || id == blake3_checksum {
         return Ok(());
     }
 
@@ -640,6 +660,169 @@ mod tests {
     }
 
     /// A state db that already holds a completed multipart upload of this file to `key`.
+    /// A source of `size` bytes in `dir`, and a pre-v2 state of it that a 0.24.0 client
+    /// with the same keys, without a bucket of its own, left: the upload `upload-1` with
+    /// one part pending and no metadata. A client with a bucket cannot tell it is its own.
+    fn unclaimed_legacy_upload(
+        s3: &S3,
+        dir: &TempDir,
+        size: usize,
+    ) -> (
+        super::PutObjectRequest,
+        super::LocalFile,
+        std::path::PathBuf,
+        String,
+    ) {
+        use std::{
+            io::Write as _,
+            time::{Duration, UNIX_EPOCH},
+        };
+        let source = dir.path().join("source.bin");
+        let mut file = std::fs::File::create(&source).unwrap();
+        file.write_all(&vec![7; size]).unwrap();
+        file.set_modified(UNIX_EPOCH + Duration::from_secs(10))
+            .unwrap();
+        drop(file);
+        let request = super::PutObjectRequest {
+            acl: None,
+            meta: None,
+            buf_size: 5 * 1024 * 1024,
+            file: Some(source.to_str().unwrap().to_owned()),
+            host: "s3".into(),
+            key: "key".into(),
+            pipe: false,
+            s3m_dir: dir.path().to_owned(),
+            quiet: true,
+            tmp_dir: dir.path().to_owned(),
+            checksum_algorithm: None,
+            number: 1,
+        };
+        let local_file = request.load_local_file().unwrap();
+        let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+        let legacy = Db::state_dir(dir.path(), &checksum);
+        std::fs::create_dir_all(&legacy).unwrap();
+        let key = format!("{} key {}", &s3.hash()[..8], local_file.mtime);
+        let db = Db::open_existing(&legacy, key.clone()).unwrap();
+        db.save_upload_id("upload-1").unwrap();
+        db.create_part(1, 0, 10, None).unwrap();
+        db.flush().unwrap();
+        (request, local_file, legacy, key)
+    }
+
+    /// The pre-v2 state still has its upload and its pending part, and no metadata
+    /// names this client in it.
+    fn kept(legacy: &std::path::Path, key: String) {
+        assert!(!legacy.join(crate::stream::state::STATE_FILE).exists());
+        let db = Db::open_existing(legacy, key).unwrap();
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+        assert_eq!(db.db_parts().unwrap().len(), 1);
+        assert_eq!(db.cached_etag().unwrap(), None);
+    }
+
+    /// A single PUT stores the file, and neither aborts nor marks as done an upload
+    /// this client cannot tell is its own (#115): it is kept for the host it was
+    /// started with.
+    #[tokio::test]
+    async fn a_single_put_leaves_an_upload_it_cannot_tell_is_its_own() {
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, key) = unclaimed_legacy_upload(&s3, &dir, 4);
+        let put = server
+            .mock("PUT", "/bucket/key")
+            .with_status(200)
+            .with_header("etag", "\"stored\"")
+            .create_async()
+            .await;
+        let abort = server
+            .mock("DELETE", mockito::Matcher::Any)
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+            .await
+            .unwrap();
+        put.assert_async().await;
+        abort.assert_async().await;
+        kept(&legacy, key);
+    }
+
+    /// The abort that a 0.24.0 client left pending, of an upload this client cannot tell
+    /// is its own, is not retried from here when the object is found current (#115).
+    #[tokio::test]
+    async fn a_pending_abort_of_an_upload_it_cannot_tell_is_its_own_is_not_retried() {
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, key) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        {
+            let db = Db::open_existing(&legacy, key.clone()).unwrap();
+            db.save_etag("\"stored\"").unwrap();
+            db.mark_abort_pending().unwrap();
+        }
+        let head = server
+            .mock("HEAD", "/bucket/key")
+            .with_status(200)
+            .with_header("etag", "\"stored\"")
+            .create_async()
+            .await;
+        let abort = server
+            .mock("DELETE", mockito::Matcher::Any)
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+            .await
+            .unwrap();
+        head.assert_async().await;
+        abort.assert_async().await;
+        let db = Db::open_existing(&legacy, key).unwrap();
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+        assert!(db.abort_pending().unwrap());
+    }
+
+    /// An upload this client cannot tell is its own, resumed and answered `NoSuchUpload`
+    /// from here, keeps its saved state (#115): the CLI writes no metadata in its
+    /// directory that would name this client as the one that started it.
+    #[tokio::test]
+    async fn a_resume_answered_no_such_upload_keeps_an_upload_it_cannot_tell_is_its_own() {
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, key) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        let gone = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>NoSuchUpload</Code>\
+                    <Message>gone</Message></Error>";
+        let mut answers = Vec::new();
+        for method in ["GET", "PUT", "POST"] {
+            answers.push(
+                server
+                    .mock(method, mockito::Matcher::Any)
+                    .match_query(mockito::Matcher::Any)
+                    .with_status(404)
+                    .with_header("content-type", "application/xml")
+                    .with_body(gone)
+                    .create_async()
+                    .await,
+            );
+        }
+        let abort = server
+            .mock("DELETE", mockito::Matcher::Any)
+            .match_query(mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let result =
+            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+                .await;
+        assert!(result.is_err());
+        abort.assert_async().await;
+        kept(&legacy, key);
+    }
+
     fn completed_upload(s3: &S3, dir: &TempDir, etag: &str) -> Db {
         let db = Db::new(s3, "key", "checksum", 1, dir.path()).unwrap();
         db.save_upload_id("completed-upload-id").unwrap();

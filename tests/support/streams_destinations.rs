@@ -325,7 +325,7 @@ fn single_put_with_unreadable_legacy_owner(torn: bool) {
         .mock("DELETE", "/bucket/a")
         .match_query(Matcher::UrlEncoded("uploadId".into(), "old-a".into()))
         .with_status(204)
-        .expect(1)
+        .expect(0)
         .create();
 
     let (sent, received) = mpsc::channel();
@@ -336,7 +336,8 @@ fn single_put_with_unreadable_legacy_owner(torn: bool) {
         .mock("PUT", "/bucket/a")
         .with_header("etag", "a")
         .with_body_from_request(move |_| {
-            // The owner's CLI holds sled until this PUT and its subsequent abort finish.
+            // The other client runs while this PUT is in flight: it opens the pre-v2
+            // state, which this one let go of.
             let other = run_streams(&other_home, &[source.to_str().unwrap(), "other/bucket/b"]);
             sent.send(other).unwrap();
             Vec::new()
@@ -358,21 +359,33 @@ fn single_put_with_unreadable_legacy_owner(torn: bool) {
     );
     abort.assert();
     other_put.assert();
+    // The pre-v2 state cannot be told to be this client's (#115): its upload is
+    // neither aborted nor taken over, and stays listed with its id. Each PUT went in
+    // the state of its own route.
     let entries = uploads.list();
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), 3, "{entries:#?}");
     assert!(
         entries
             .iter()
-            .any(|entry| entry["id"] == hash && entry["destination"] == "bucket/a")
+            .any(|entry| entry["id"] == hash && entry["upload_id"] == "old-a"),
+        "{entries:#?}"
     );
+    for etag in ["a", "b"] {
+        assert!(
+            entries
+                .iter()
+                .any(|entry| entry["etag"] == etag && entry["status"] == "complete"),
+            "{entries:#?}"
+        );
+    }
 }
 
 #[test]
-fn legacy_single_put_publishes_its_missing_owner() {
+fn legacy_single_put_keeps_an_upload_without_an_owner() {
     single_put_with_unreadable_legacy_owner(false);
 }
 
 #[test]
-fn legacy_single_put_repairs_its_torn_owner() {
+fn legacy_single_put_keeps_an_upload_with_a_torn_owner() {
     single_put_with_unreadable_legacy_owner(true);
 }
