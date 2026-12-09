@@ -9,6 +9,12 @@ use serde::{Deserialize, Deserializer};
 /// that proves absence, a cursor that binds a page to its request) treats a
 /// malformed element as it treats a wrong one; a caller that only shows the
 /// answer reads [`Element::value`].
+///
+/// It is read from S3's XML, where an element can be given more than once: in
+/// another format, the field is a list of elements, not a scalar. Text of
+/// blanks alone reads as empty (the XML reader drops it), so a value of blanks
+/// alone cannot be told from an empty one: a caller that compares it with
+/// what it sent finds them different, never the same by mistake.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Element<T> {
     /// Not in the answer.
@@ -129,6 +135,8 @@ mod tests {
         );
         assert_eq!(doc("<T/>").text, Element::Value(String::new()));
         assert_eq!(doc("<T></T>").text, Element::Value(String::new()));
+        // Blanks alone are dropped by the reader: empty.
+        assert_eq!(doc("<T>  </T>").text, Element::Value(String::new()));
     }
 
     #[test]

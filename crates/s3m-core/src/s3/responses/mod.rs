@@ -636,6 +636,8 @@ NextContinuationToken: null
             "<KeyCount>-1</KeyCount>",
             "<KeyCount>abc</KeyCount>",
             "<KeyCount><value>1</value></KeyCount>",
+            "<KeyCount>0<x/></KeyCount>",
+            "<KeyCount>1<x/>2</KeyCount>",
             "<KeyCount>1</KeyCount><KeyCount>1</KeyCount>",
         ] {
             let read = page(&format!(
@@ -678,6 +680,7 @@ NextContinuationToken: null
         for malformed in [
             "<ContinuationToken><x>1</x></ContinuationToken>",
             "<ContinuationToken>a<x/></ContinuationToken>",
+            "<ContinuationToken>a<x/>b</ContinuationToken>",
             "<ContinuationToken>a</ContinuationToken><ContinuationToken>b</ContinuationToken>",
             "<ContinuationToken>a</ContinuationToken><StartAfter>s</StartAfter><ContinuationToken>a</ContinuationToken>",
         ] {
