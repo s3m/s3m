@@ -667,15 +667,23 @@ mod delete_version {
         Matcher::UrlEncoded("versionId".into(), id.into())
     }
 
-    fn head(server: &mut Server, status: usize) -> mockito::Mock {
-        server
+    /// The lookup of version `v1`, answered with `status` and `headers`.
+    /// It never asks for the checksum.
+    fn head(server: &mut Server, status: usize, headers: &[(&str, &str)]) -> mockito::Mock {
+        let mut mock = server
             .mock("HEAD", "/bucket/dir/file.iso")
             .match_query(version("v1"))
+            .match_header("x-amz-checksum-mode", Matcher::Missing)
             .with_status(status)
-            .with_header("content-length", "3")
-            .expect(1)
-            .create()
+            .with_header("content-length", "3");
+        for &(name, value) in headers {
+            mock = mock.with_header(name, value);
+        }
+        mock.expect(1).create()
     }
+
+    const NAMED: &[(&str, &str)] = &[("x-amz-version-id", "v1")];
+    const MARKER: &[(&str, &str)] = &[("x-amz-version-id", "v1"), ("x-amz-delete-marker", "true")];
 
     fn delete(server: &mut Server, marker: bool, expect: usize) -> mockito::Mock {
         let mut mock = server
@@ -696,93 +704,123 @@ mod delete_version {
         )
     }
 
-    #[test]
-    fn a_version_the_key_does_not_have_is_not_reported_deleted() {
+    /// The command fails with `message` and sends no delete.
+    fn refused(status: usize, headers: &[(&str, &str)], message: &str) {
         let mut server = Server::new();
-        let head = head(&mut server, 404);
+        let head = head(&mut server, status, headers);
         let delete = delete(&mut server, false, 0);
         let out = rm(&server);
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(
-            stderr.contains("dir/file.iso: no version v1 of this key; nothing deleted"),
-            "{stderr}"
-        );
+        assert_eq!(out.status.code(), Some(1), "{status} {headers:?}: {stderr}");
+        assert!(stderr.contains(message), "{status} {headers:?}: {stderr}");
         assert!(out.stdout.is_empty(), "{:?}", out.stdout);
         head.assert();
         delete.assert();
     }
 
-    #[test]
-    fn a_version_that_is_there_is_deleted() {
+    /// The command deletes and prints `stdout`.
+    fn deleted(status: usize, headers: &[(&str, &str)], marker: bool, stdout: &str) {
         let mut server = Server::new();
-        let head = head(&mut server, 200);
-        let delete = delete(&mut server, false, 1);
+        let head = head(&mut server, status, headers);
+        let delete = delete(&mut server, marker, 1);
         let out = rm(&server);
         assert!(
             out.status.success(),
-            "{}",
+            "{status} {headers:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "dir/file.iso: deleted version v1\n"
-        );
+        assert_eq!(String::from_utf8_lossy(&out.stdout), stdout);
         head.assert();
         delete.assert();
+    }
+
+    #[test]
+    fn a_version_the_key_does_not_have_is_not_reported_deleted() {
+        refused(
+            404,
+            &[],
+            "dir/file.iso: version v1 not found by a lookup; nothing deleted",
+        );
+    }
+
+    #[test]
+    fn a_version_that_is_there_is_deleted() {
+        deleted(200, NAMED, false, "dir/file.iso: deleted version v1\n");
     }
 
     #[test]
     fn a_delete_marker_is_deleted_as_one() {
-        let mut server = Server::new();
-        let head = head(&mut server, 405);
-        let delete = delete(&mut server, true, 1);
-        let out = rm(&server);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
+        deleted(
+            405,
+            MARKER,
+            true,
+            "dir/file.iso: deleted delete marker v1\n",
         );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "dir/file.iso: deleted delete marker v1\n"
+        deleted(
+            405,
+            &[("x-amz-delete-marker", "true")],
+            true,
+            "dir/file.iso: deleted delete marker v1\n",
         );
-        head.assert();
-        delete.assert();
     }
 
+    /// An answer that does not name the version asked for may come from a
+    /// server that did not look it up (one without versioning that ignores
+    /// the version id): its delete could remove the current object.
+    #[test]
+    fn a_lookup_that_does_not_name_the_version_deletes_nothing() {
+        let unnamed = "the lookup of version v1 answered";
+        refused(200, &[], unnamed);
+        refused(200, &[("x-amz-version-id", "v2")], unnamed);
+        refused(200, MARKER, unnamed);
+        refused(405, &[], unnamed);
+        refused(405, &[("x-amz-version-id", "v1")], unnamed);
+        refused(
+            405,
+            &[("x-amz-version-id", "v2"), ("x-amz-delete-marker", "true")],
+            unnamed,
+        );
+    }
+
+    /// No permission to look (403), or an SSE-C object that a HEAD without
+    /// its key cannot see (400): the delete is sent, and says itself
+    /// whether it may be done, but nothing confirms that it removed anything.
     #[test]
     fn a_version_that_cannot_be_looked_up_is_not_confirmed() {
-        let mut server = Server::new();
-        let head = head(&mut server, 403);
-        let delete = delete(&mut server, false, 1);
-        let out = rm(&server);
-        assert!(
-            out.status.success(),
-            "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "dir/file.iso: delete of version v1 sent; not confirmed (the version could not be looked up)\n"
-        );
-        head.assert();
-        delete.assert();
+        for status in [403, 400] {
+            deleted(
+                status,
+                &[],
+                false,
+                "dir/file.iso: delete of version v1 sent; not confirmed (the version could not be looked up)\n",
+            );
+        }
     }
 
     #[test]
     fn a_failed_lookup_deletes_nothing() {
+        for status in [202, 409] {
+            refused(
+                status,
+                &[],
+                &format!("could not look up version v1 (HTTP {status}); nothing deleted"),
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_version_id_sends_nothing() {
         let mut server = Server::new();
-        let head = head(&mut server, 400);
-        let delete = delete(&mut server, false, 0);
-        let out = rm(&server);
+        let none = forbid_requests(&mut server);
+        let out = run_against(
+            &server,
+            &["rm", "s3/bucket/dir/file.iso", "--version-id", ""],
+        );
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(out.status.code(), Some(1), "{stderr}");
-        assert!(
-            stderr.contains("could not look up version v1; nothing deleted"),
-            "{stderr}"
-        );
-        head.assert();
-        delete.assert();
+        assert!(stderr.contains("--version-id cannot be empty"), "{stderr}");
+        for mock in none {
+            mock.assert();
+        }
     }
 }

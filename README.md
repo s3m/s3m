@@ -251,10 +251,15 @@ s3m rm s3/my-bucket/file.dat --version-id <id>
 
 `--version-id` deletes one version of one object (one target). S3 answers a delete of a
 version the key doesn't have with success, so `rm` looks the version up
-first: a version the key doesn't have is an error and nothing is deleted. A
-version that is a delete marker is deleted as one. When the lookup itself is
-refused (no `s3:GetObject` permission), the delete is sent and reported as
-not confirmed.
+first, with a `HeadObject` of it: a version the lookup does not find, or an
+answer that does not name the version asked for (a server that ignores the
+version id), is an error and nothing is deleted. A version that is a delete
+marker is deleted as one. When the lookup cannot be made (a 403 without the
+`s3:GetObjectVersion` permission, which can also hide a missing object, or a
+400 for an SSE-C object, which a lookup without its key cannot see), the
+delete is sent and reported as not confirmed. The lookup and the delete are
+two requests: when two commands delete the same version at once, both report
+it deleted.
 
 ## Compression & Encryption
 

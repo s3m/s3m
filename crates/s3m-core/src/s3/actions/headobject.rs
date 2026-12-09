@@ -3,7 +3,7 @@ use crate::{
     s3::actions::{Action, header_text, response_error, response_etag},
     s3::{S3, request, tools},
 };
-use reqwest::Method;
+use reqwest::{Method, header::HeaderMap};
 use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
@@ -11,6 +11,19 @@ pub struct HeadObject<'a> {
     key: &'a str,
     pub part_number: Option<String>,
     pub version_id: Option<String>,
+    without_checksum: bool,
+}
+
+/// The answer to a `HeadObject`, whatever its status. A HEAD has no body:
+/// its status and headers are all it says, an error included (the version
+/// that is a delete marker is a 405 with `x-amz-delete-marker: true`,
+/// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeadAnswer {
+    /// The HTTP status of the answer.
+    pub status: u16,
+    /// Its headers, named in lower case, as [`HeadObject::request`] gives them.
+    pub headers: BTreeMap<String, String>,
 }
 
 impl<'a> HeadObject<'a> {
@@ -23,12 +36,44 @@ impl<'a> HeadObject<'a> {
         }
     }
 
+    /// Ask without `x-amz-checksum-mode`: a look that does not use the
+    /// checksum then needs no permission to read it (with SSE-KMS, the
+    /// permission to decrypt).
+    #[must_use]
+    pub const fn without_checksum(mut self) -> Self {
+        self.without_checksum = true;
+        self
+    }
+
     /// # Errors
     ///
     /// Will return `Err` if can not make the request
     pub async fn request(&self, s3: &S3) -> Result<BTreeMap<String, String>> {
+        let response = self.send(s3).await?;
+        if response.status().is_success() {
+            answer_headers(response.headers())
+        } else {
+            Err(response_error(response).await)
+        }
+    }
+
+    /// The answer whatever its status: an error status is an answer too.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` if the request can not be made, or if the answer
+    /// has two different `ETag`s.
+    pub async fn answer(&self, s3: &S3) -> Result<HeadAnswer> {
+        let response = self.send(s3).await?;
+        Ok(HeadAnswer {
+            status: response.status().as_u16(),
+            headers: answer_headers(response.headers())?,
+        })
+    }
+
+    async fn send(&self, s3: &S3) -> Result<reqwest::Response> {
         let (url, headers) = &self.sign(s3, tools::sha256_digest("").as_ref(), None, None)?;
-        let response = request::send_request(
+        request::send_request(
             s3.into(),
             url.clone(),
             self.http_method()?,
@@ -37,33 +82,33 @@ impl<'a> HeadObject<'a> {
             None,
             None,
         )
-        .await?;
-        if response.status().is_success() {
-            // Two different ETags describe no one object.
-            response_etag(response.headers(), "HeadObject")?;
-            let mut h: BTreeMap<String, String> = BTreeMap::new();
-            for (key, value) in response.headers() {
-                if value.is_empty() {
-                    continue;
-                }
-                let text = match value.to_str() {
-                    // Exactly as sent: callers compare these values (the ETag of a
-                    // cached upload).
-                    Ok(text) => text.to_string(),
-                    // An ETag that can't be read exactly is left out: shown escaped,
-                    // two different ETags could look the same to a comparison.
-                    Err(_) if key.as_str() == "etag" => continue,
-                    // Shown as far as it can be read: one header that isn't ASCII
-                    // must not hide the others.
-                    Err(_) => header_text(value),
-                };
-                h.insert(key.as_str().to_string(), text);
-            }
-            Ok(h)
-        } else {
-            Err(response_error(response).await)
-        }
+        .await
     }
+}
+
+/// The headers of an answer that are not empty. Two different `ETag`s
+/// describe no one object.
+fn answer_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>> {
+    response_etag(headers, "HeadObject")?;
+    let mut h: BTreeMap<String, String> = BTreeMap::new();
+    for (key, value) in headers {
+        if value.is_empty() {
+            continue;
+        }
+        let text = match value.to_str() {
+            // Exactly as sent: callers compare these values (the ETag of a
+            // cached upload).
+            Ok(text) => text.to_string(),
+            // An ETag that can't be read exactly is left out: shown escaped,
+            // two different ETags could look the same to a comparison.
+            Err(_) if key.as_str() == "etag" => continue,
+            // Shown as far as it can be read: one header that isn't ASCII
+            // must not hide the others.
+            Err(_) => header_text(value),
+        };
+        h.insert(key.as_str().to_string(), text);
+    }
+    Ok(h)
 }
 
 // https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html
@@ -75,7 +120,9 @@ impl Action for HeadObject<'_> {
     fn headers(&self) -> Option<BTreeMap<&str, &str>> {
         let mut map: BTreeMap<&str, &str> = BTreeMap::new();
 
-        map.insert("x-amz-checksum-mode", "ENABLED");
+        if !self.without_checksum {
+            map.insert("x-amz-checksum-mode", "ENABLED");
+        }
 
         Some(map)
     }
@@ -184,5 +231,68 @@ mod tests {
                 .unwrap()
                 .starts_with("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE")
         );
+    }
+}
+
+#[cfg(test)]
+mod answer_tests {
+    use super::HeadObject;
+    use crate::s3::{Credentials, Region, S3};
+    use anyhow::{Result, ensure};
+    use mockito::Matcher;
+    use secrecy::SecretString;
+
+    fn s3(endpoint: String) -> S3 {
+        S3::new(
+            &Credentials::new("test", &SecretString::new("test".into())),
+            &Region::custom("test", endpoint),
+            Some("bucket".into()),
+            false,
+        )
+        .without_proxy()
+    }
+
+    /// An error status is an answer with its headers: the version that is a
+    /// delete marker is told by them. A look without the checksum does not
+    /// ask for it; a plain one still does.
+    #[tokio::test]
+    async fn an_answer_keeps_the_headers_of_an_error_status() -> Result<()> {
+        let mut server = mockito::Server::new_async().await;
+        let marker = server
+            .mock("HEAD", "/bucket/k")
+            .match_query(Matcher::UrlEncoded("versionId".into(), "v1".into()))
+            .match_header("x-amz-checksum-mode", Matcher::Missing)
+            .with_status(405)
+            .with_header("x-amz-delete-marker", "true")
+            .with_header("x-amz-version-id", "v1")
+            .expect(1)
+            .create_async()
+            .await;
+        let plain = server
+            .mock("HEAD", "/bucket/k")
+            .match_query(Matcher::Missing)
+            .match_header("x-amz-checksum-mode", "ENABLED")
+            .with_status(200)
+            .expect(1)
+            .create_async()
+            .await;
+        let s3 = s3(server.url());
+        let answer = HeadObject::new("k", Some("v1".into()))
+            .without_checksum()
+            .answer(&s3)
+            .await?;
+        ensure!(answer.status == 405);
+        ensure!(
+            answer
+                .headers
+                .get("x-amz-delete-marker")
+                .map(String::as_str)
+                == Some("true")
+        );
+        ensure!(answer.headers.get("x-amz-version-id").map(String::as_str) == Some("v1"));
+        HeadObject::new("k", None).request(&s3).await?;
+        marker.assert_async().await;
+        plain.assert_async().await;
+        Ok(())
     }
 }

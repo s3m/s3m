@@ -5,7 +5,7 @@ use crate::{
     },
     s3::{S3, actions},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context as _, Result, anyhow};
 use jiff::Timestamp;
 use std::fmt::Write as _;
 
@@ -23,6 +23,11 @@ pub async fn handle(s3: &S3, action: Action) -> Result<()> {
         bypass_governance,
     } = action
     {
+        check_version_target(
+            version_id.as_deref(),
+            bucket || recursive || older_than.is_some() || !upload_id.is_empty(),
+            &targets,
+        )?;
         if bucket {
             if recursive {
                 delete_bucket_recursive(s3, bypass_governance).await?;
@@ -56,19 +61,20 @@ pub async fn handle(s3: &S3, action: Action) -> Result<()> {
             }
 
             if count_delete_targets(&targets) <= 1 {
-                let (target_s3, target_key) = single_delete_target(s3, &key, &targets)?;
-                let found = match version_id.as_deref() {
+                let (target_s3, target_key, version_id) =
+                    single_delete_target(s3, &key, &targets, version_id.as_deref())?;
+                let found = match version_id {
                     Some(version) => Some(look_up_version(target_s3, target_key, version).await?),
                     None => None,
                 };
                 let output = actions::DeleteObject::new(target_key)
-                    .version_id(version_id.clone())
+                    .version_id(version_id.map(str::to_string))
                     .bypass_governance(bypass_governance)
                     .request(target_s3)
                     .await?;
                 println!(
                     "{}",
-                    single_delete_message(target_key, version_id.as_deref(), found, &output)
+                    single_delete_message(target_key, version_id, found, &output)
                 );
             } else {
                 delete_groups(&targets, bypass_governance).await?;
@@ -261,22 +267,62 @@ fn count_delete_targets(targets: &[DeleteGroup]) -> usize {
     targets.iter().map(|group| group.objects.len()).sum()
 }
 
+/// A version id names a version of one object: refuse it, before anything
+/// is sent, with a mode that deletes something else (a bucket, a prefix,
+/// objects by age, an upload) or with more than one target, where it would
+/// be dropped and the current objects deleted. An empty one names nothing.
+fn check_version_target(
+    version_id: Option<&str>,
+    other_mode: bool,
+    targets: &[DeleteGroup],
+) -> Result<()> {
+    let own = targets
+        .iter()
+        .flat_map(|group| &group.objects)
+        .any(|object| object.version_id.is_some());
+    if version_id.is_none() && !own {
+        return Ok(());
+    }
+    if version_id.is_some_and(str::is_empty)
+        || targets
+            .iter()
+            .flat_map(|group| &group.objects)
+            .any(|object| object.version_id.as_deref() == Some(""))
+    {
+        return Err(anyhow!("--version-id cannot be empty"));
+    }
+    if version_id.is_some() && (other_mode || count_delete_targets(targets) > 1) {
+        return Err(anyhow!("--version-id expects exactly one object target"));
+    }
+    Ok(())
+}
+
+/// The object of a single delete, and the version to delete: the one given
+/// for the command or the target's own, which must not differ.
 fn single_delete_target<'a>(
     fallback_s3: &'a S3,
     fallback_key: &'a str,
     targets: &'a [DeleteGroup],
-) -> Result<(&'a S3, &'a str)> {
+    version_id: Option<&'a str>,
+) -> Result<(&'a S3, &'a str, Option<&'a str>)> {
     if let Some(group) = targets.first()
         && let Some(object) = group.objects.first()
     {
-        return Ok((&group.s3, &object.key));
+        let own = object.version_id.as_deref();
+        return match (version_id, own) {
+            (Some(given), Some(own)) if given != own => Err(anyhow!(
+                "{}: version {given} given for a target of version {own}",
+                object.key
+            )),
+            _ => Ok((&group.s3, &object.key, version_id.or(own))),
+        };
     }
 
     if fallback_key.is_empty() {
         return Err(anyhow!("Object target missing"));
     }
 
-    Ok((fallback_s3, fallback_key))
+    Ok((fallback_s3, fallback_key, version_id))
 }
 
 /// What a lookup of a version said before it was deleted.
@@ -294,29 +340,48 @@ enum VersionLookup {
 /// such version, and removes nothing
 /// (<https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html>;
 /// Backblaze B2 does the same), so the answer to the delete cannot tell a
-/// removed version from a typo. A `HeadObject` of the version can: 404 is no
-/// such version, and 405 is a version that is a delete marker
-/// (<https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>).
+/// removed version from a typo. A `HeadObject` of the version can
+/// (<https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>):
+/// 200 is the version, named by `x-amz-version-id` (a server that does not
+/// name it may not have looked the version up at all; the `null` version of
+/// a bucket without versioning may go unnamed); 405 with
+/// `x-amz-delete-marker: true` is a version that is a delete marker; 404 is
+/// no such version. The lookup sends no checksum mode, which would need the
+/// permission to decrypt an SSE-KMS object. A 403 (no permission to look)
+/// and a 400 (an SSE-C object, which a HEAD without its key cannot see) do
+/// not stop the delete, which says itself whether it may be done.
 ///
 /// # Errors
 /// Returns an error, and nothing is deleted, when the key has no such
-/// version or the lookup fails otherwise.
+/// version, when the answer does not name it, or when the lookup fails
+/// otherwise.
 async fn look_up_version(s3: &S3, key: &str, version: &str) -> Result<VersionLookup> {
-    match actions::HeadObject::new(key, Some(version.to_string()))
-        .request(s3)
+    let answer = actions::HeadObject::new(key, Some(version.to_string()))
+        .without_checksum()
+        .answer(s3)
         .await
-    {
-        Ok(_) => Ok(VersionLookup::Found),
-        Err(err) => match err.status() {
-            Some(405) => Ok(VersionLookup::Found),
-            Some(404) => Err(anyhow!(
-                "{key}: no version {version} of this key; nothing deleted"
-            )),
-            Some(403) => Ok(VersionLookup::Unconfirmed),
-            _ => Err(anyhow::Error::new(err).context(format!(
-                "{key}: could not look up version {version}; nothing deleted"
-            ))),
-        },
+        .with_context(|| format!("{key}: could not look up version {version}; nothing deleted"))?;
+    let named = answer.headers.get("x-amz-version-id").map(String::as_str);
+    let marker = answer
+        .headers
+        .get("x-amz-delete-marker")
+        .is_some_and(|flag| flag.eq_ignore_ascii_case("true"));
+    match answer.status {
+        200 if !marker && named.map_or(version == "null", |named| named == version) => {
+            Ok(VersionLookup::Found)
+        }
+        405 if marker && named.is_none_or(|named| named == version) => Ok(VersionLookup::Found),
+        200 | 405 => Err(anyhow!(
+            "{key}: the lookup of version {version} answered {} without naming it; nothing deleted",
+            answer.status
+        )),
+        404 => Err(anyhow!(
+            "{key}: version {version} not found by a lookup; nothing deleted"
+        )),
+        400 | 403 => Ok(VersionLookup::Unconfirmed),
+        status => Err(anyhow!(
+            "{key}: could not look up version {version} (HTTP {status}); nothing deleted"
+        )),
     }
 }
 
@@ -614,11 +679,106 @@ mod tests {
         }];
 
         let fallback = test_s3("fallback");
-        let (target_s3, target_key) =
-            single_delete_target(&fallback, "fallback", &targets).unwrap();
+        let (target_s3, target_key, version) =
+            single_delete_target(&fallback, "fallback", &targets, None).unwrap();
 
         assert_eq!(target_key, "one");
+        assert_eq!(version, None);
         assert!(target_s3.endpoint().unwrap().as_str().contains("/bucket-a"));
+    }
+
+    fn one(key: &str, version_id: Option<&str>) -> ObjectIdentifier {
+        ObjectIdentifier {
+            key: key.to_string(),
+            version_id: version_id.map(str::to_string),
+        }
+    }
+
+    fn group(objects: Vec<ObjectIdentifier>) -> Vec<DeleteGroup> {
+        vec![DeleteGroup {
+            objects,
+            s3: test_s3("bucket-a"),
+        }]
+    }
+
+    /// The version of a single delete is the one given or the target's own,
+    /// never dropped, and never one of two that differ (#111).
+    #[test]
+    fn test_single_delete_target_keeps_the_version() {
+        let fallback = test_s3("fallback");
+        let own = group(vec![one("one", Some("v1"))]);
+        let plain = group(vec![one("one", None)]);
+        let version = |targets, given| {
+            single_delete_target(&fallback, "fallback", targets, given)
+                .map(|(_, _, version)| version)
+        };
+        assert_eq!(version(&own, None).unwrap(), Some("v1"));
+        assert_eq!(version(&own, Some("v1")).unwrap(), Some("v1"));
+        assert_eq!(version(&plain, Some("v2")).unwrap(), Some("v2"));
+        assert!(version(&own, Some("v2")).is_err());
+    }
+
+    /// A version id with a mode that deletes something else, with more than
+    /// one target, or empty, is refused before anything is sent (#111).
+    #[test]
+    fn test_check_version_target() {
+        let two = group(vec![one("a", None), one("b", None)]);
+        let single = group(vec![one("a", None)]);
+        let own_two = group(vec![one("a", Some("v1")), one("b", Some("v2"))]);
+        assert!(check_version_target(None, false, &two).is_ok());
+        assert!(check_version_target(None, true, &[]).is_ok());
+        assert!(check_version_target(Some("v1"), false, &single).is_ok());
+        // Each target with its own version: a DeleteObjects sends each.
+        assert!(check_version_target(None, false, &own_two).is_ok());
+        assert!(check_version_target(Some("v1"), false, &two).is_err());
+        assert!(check_version_target(Some("v1"), false, &own_two).is_err());
+        assert!(check_version_target(Some("v1"), true, &single).is_err());
+        assert!(check_version_target(Some("v1"), true, &[]).is_err());
+        assert!(check_version_target(Some(""), false, &single).is_err());
+        assert!(check_version_target(None, false, &group(vec![one("a", Some(""))])).is_err());
+    }
+
+    /// A library caller gets the same refusals as the command line: nothing
+    /// is sent (#111).
+    #[tokio::test]
+    async fn test_handle_refuses_a_version_for_two_targets_without_requests() {
+        let mut server = mockito::Server::new_async().await;
+        let any = server
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let delete = server
+            .mock("DELETE", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let s3 = mock_s3(server.url());
+        let targets = vec![DeleteGroup {
+            objects: vec![one("a", None), one("b", None)],
+            s3: s3.clone(),
+        }];
+        let err = handle(
+            &s3,
+            Action::DeleteObject {
+                key: String::new(),
+                upload_id: String::new(),
+                bucket: false,
+                older_than: None,
+                recursive: false,
+                targets,
+                version_id: Some("v1".to_string()),
+                bypass_governance: false,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            err.to_string().contains("exactly one object target"),
+            "{err:#}"
+        );
+        any.assert_async().await;
+        delete.assert_async().await;
     }
 
     #[test]

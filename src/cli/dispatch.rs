@@ -681,6 +681,19 @@ fn build_delete_action(
     }
 }
 
+/// A version id names a version of one object: with more targets it
+/// would be dropped, and their current objects deleted instead. An empty
+/// one names nothing.
+fn check_version_id(version_id: Option<&str>, targets: usize) -> Result<()> {
+    if version_id == Some("") {
+        return Err(anyhow!("--version-id cannot be empty"));
+    }
+    if version_id.is_some() && targets != 1 {
+        return Err(anyhow!("--version-id expects exactly one object target"));
+    }
+    Ok(())
+}
+
 fn finalize_delete_action(
     action: Action,
     matches: &clap::ArgMatches,
@@ -759,11 +772,7 @@ fn finalize_delete_action(
         ));
     }
 
-    // A version id names a version of one object: with more targets it
-    // would be dropped, and their current objects deleted instead.
-    if version_id.is_some() && args.len() != 1 {
-        return Err(anyhow!("--version-id expects exactly one object target"));
-    }
+    check_version_id(version_id.as_deref(), args.len())?;
 
     if older_than.is_some() || recursive {
         if args.len() != 1 {

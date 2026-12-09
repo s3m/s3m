@@ -33,7 +33,7 @@ pub use self::listobjectversions::ListObjectVersions;
 
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>
 mod headobject;
-pub use self::headobject::HeadObject;
+pub use self::headobject::{HeadAnswer, HeadObject};
 
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObject.html>
 mod getobject;

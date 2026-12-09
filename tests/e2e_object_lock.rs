@@ -501,7 +501,7 @@ async fn test_e2e_rm_version_id_needs_the_key_of_the_version() {
     let again = run_s3m_with_rustfs(&rustfs, &["rm", &uri, "--version-id", &vid]);
     assert_eq!(again.status.code(), Some(1), "{:?}", again);
     assert!(
-        String::from_utf8_lossy(&again.stderr).contains("no version"),
+        String::from_utf8_lossy(&again.stderr).contains("not found by a lookup; nothing deleted"),
         "{:?}",
         again
     );
