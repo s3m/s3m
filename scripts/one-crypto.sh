@@ -21,7 +21,7 @@ for target in "${targets[@]}" all; do
   packages=$(cargo tree --locked --workspace --all-features -e no-dev \
     --prefix none --format '{p}' --target "$target")
   if grep -q '^ring v' <<<"$packages"; then
-    echo "ring is built for $target:"
+    echo "ring is in the dependency graph (--target $target):"
     cargo tree --locked --workspace --all-features -e no-dev --target "$target" -i ring
     exit 1
   fi
