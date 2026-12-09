@@ -82,6 +82,12 @@ signed). The body has to end at that length: a reader that stays open, such as
 a pipe, is passed as `reader.take(length)`. The body is consumed: retry with a
 new reader.
 
+`if_none_match()` on `PutObjectReader` or `PutObject` stores the object only if
+no object is at its key (`If-None-Match: *`); a refusal is
+`Error::is_precondition_failed()` (also for the second of two creates of the
+key), and a conflicting request on the key, such as a delete, that completed
+first `Error::is_conditional_request_conflict()`: the write can be sent again.
+
 ```rust
 use s3m_core::{RequestOptions, S3, s3::actions::PutObjectReader};
 

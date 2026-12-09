@@ -27,6 +27,7 @@ pub struct PutObject<'a> {
     sender: Option<UnboundedSender<usize>>,
     additional_checksum: Option<Checksum>,
     object_lock: Option<ObjectLock>,
+    if_none_match: bool,
 }
 
 impl<'a> PutObject<'a> {
@@ -48,7 +49,19 @@ impl<'a> PutObject<'a> {
             sender,
             additional_checksum,
             object_lock,
+            if_none_match: false,
         }
+    }
+
+    /// Create the object only if no object is at its key (`If-None-Match: *`):
+    /// otherwise the server refuses the request, and
+    /// [`Error::is_precondition_failed`] tells it.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>
+    #[must_use]
+    pub const fn if_none_match(mut self) -> Self {
+        self.if_none_match = true;
+        self
     }
 
     /// # Errors
@@ -201,6 +214,11 @@ impl Action for PutObject<'_> {
                 additional_checksum.algorithm.as_amz(),
                 &additional_checksum.checksum,
             );
+        }
+
+        // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>
+        if self.if_none_match {
+            map.insert("if-none-match", "*");
         }
 
         // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html>
@@ -565,6 +583,25 @@ mod tests {
     fn test_method() {
         let action = PutObject::new("key", Path::new("/"), None, None, None, None, None);
         assert_eq!(Method::PUT, action.http_method().unwrap());
+    }
+
+    /// `If-None-Match: *` is sent, and signed, only when asked for.
+    #[test]
+    fn test_headers_if_none_match() {
+        let s3 = test_s3();
+        let plain = PutObject::new("key", Path::new("/"), None, None, None, None, None);
+        let (_, headers) = plain
+            .sign(&s3, tools::sha256_digest("").as_ref(), None, None)
+            .unwrap();
+        assert!(!headers.contains_key("if-none-match"));
+
+        let create =
+            PutObject::new("key", Path::new("/"), None, None, None, None, None).if_none_match();
+        let (_, headers) = create
+            .sign(&s3, tools::sha256_digest("").as_ref(), None, None)
+            .unwrap();
+        assert_eq!(headers.get("if-none-match").map(String::as_str), Some("*"));
+        assert!(headers["authorization"].contains("if-none-match"));
     }
 
     #[test]

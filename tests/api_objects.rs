@@ -10,7 +10,7 @@ use common::{RustFSContext, owned_bucket::OwnedBucket};
 use futures::TryStreamExt;
 use s3m_core::{
     Credentials, Region, RequestOptions, S3,
-    s3::actions::{GetObject, PutObjectReader},
+    s3::actions::{GetObject, PutObject, PutObjectReader},
 };
 use secrecy::SecretString;
 use std::io::{Cursor, Seek, Write};
@@ -108,4 +108,46 @@ async fn a_body_that_is_not_its_digest_is_refused() {
         .await
         .expect_err("an object was stored");
     assert!(missing.is_not_found(), "{missing}");
+}
+
+/// A create succeeds where no object is, and is refused, with nothing changed,
+/// where one is: from a reader and from a path alike.
+#[tokio::test]
+async fn an_object_is_created_only_where_none_is() {
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "create").await;
+    let s3 = client(&rustfs, &bucket.name);
+    let options = RequestOptions::default();
+
+    let first = content(2048);
+    PutObjectReader::new("key", Cursor::new(first.clone()), 2048, sha256(&first))
+        .if_none_match()
+        .request(&s3, &options)
+        .await
+        .expect("create where nothing is");
+
+    let second = content(100);
+    let error = PutObjectReader::new("key", Cursor::new(second.clone()), 100, sha256(&second))
+        .if_none_match()
+        .request(&s3, &options)
+        .await
+        .expect_err("a second create from a reader replaced the object");
+    assert!(error.is_precondition_failed(), "{error}");
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &second).unwrap();
+    let error = PutObject::new("key", file.path(), None, None, None, None, None)
+        .if_none_match()
+        .request(&s3, options.clone())
+        .await
+        .expect_err("a second create from a path replaced the object");
+    assert!(error.is_precondition_failed(), "{error}");
+    assert_eq!(object(&s3, "key").await, first);
+
+    // Without the condition, an upload replaces the object, as before.
+    PutObject::new("key", file.path(), None, None, None, None, None)
+        .request(&s3, options)
+        .await
+        .expect("replace without the condition");
+    assert_eq!(object(&s3, "key").await, second);
 }

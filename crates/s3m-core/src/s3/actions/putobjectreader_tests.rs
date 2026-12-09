@@ -183,3 +183,49 @@ async fn a_refusal_is_the_server_error() -> Result<()> {
     ensure!(error.code() == Some("XAmzContentSHA256Mismatch"), "{error}");
     Ok(())
 }
+
+/// A create sends `If-None-Match: *`, signed; a server that has an object at
+/// the key refuses it with `412`, which the error tells.
+#[tokio::test]
+async fn a_create_is_refused_where_an_object_is() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let refused = server
+        .mock("PUT", "/bucket/key")
+        .match_header("if-none-match", "*")
+        .match_header(
+            "authorization",
+            mockito::Matcher::Regex("if-none-match".into()),
+        )
+        .with_status(412)
+        .with_body("<Error><Code>PreconditionFailed</Code></Error>")
+        .create_async()
+        .await;
+
+    let Err(error) = PutObjectReader::new("key", Cursor::new(b"abc".to_vec()), 3, sha256(b"abc"))
+        .if_none_match()
+        .request(&s3, &RequestOptions::default())
+        .await
+    else {
+        anyhow::bail!("a create where an object is succeeded");
+    };
+    refused.assert_async().await;
+    ensure!(error.is_precondition_failed(), "{error}");
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plain_upload_sends_no_condition() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let put = server
+        .mock("PUT", "/bucket/key")
+        .match_header("if-none-match", mockito::Matcher::Missing)
+        .create_async()
+        .await;
+    PutObjectReader::new("key", Cursor::new(b"abc".to_vec()), 3, sha256(b"abc"))
+        .request(&s3, &RequestOptions::default())
+        .await?;
+    put.assert_async().await;
+    Ok(())
+}

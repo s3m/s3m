@@ -28,6 +28,7 @@ pub struct PutObjectReader<'a, R> {
     body: R,
     length: u64,
     sha256: [u8; 32],
+    if_none_match: bool,
     // The SHA-256 in base64, sent as `x-amz-checksum-sha256` when the request is
     // not signed.
     unsigned_checksum: Option<String>,
@@ -38,6 +39,7 @@ impl<R> fmt::Debug for PutObjectReader<'_, R> {
         f.debug_struct("PutObjectReader")
             .field("key", &self.key)
             .field("length", &self.length)
+            .field("if_none_match", &self.if_none_match)
             .finish_non_exhaustive()
     }
 }
@@ -56,8 +58,21 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> PutObjectReader<'a, R> {
             body,
             length,
             sha256,
+            if_none_match: false,
             unsigned_checksum: None,
         }
+    }
+
+    /// Create the object only if no object is at its key (`If-None-Match: *`):
+    /// otherwise the server refuses the request, and
+    /// [`Error::is_precondition_failed`] tells it. AWS honours the condition
+    /// only on a signed request.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>
+    #[must_use]
+    pub const fn if_none_match(mut self) -> Self {
+        self.if_none_match = true;
+        self
     }
 
     /// Send the request, and return the response headers s3m reports, with the
@@ -111,6 +126,9 @@ impl<R> Action for PutObjectReader<'_, R> {
 
     fn headers(&self) -> Option<BTreeMap<&str, &str>> {
         let mut headers = BTreeMap::new();
+        if self.if_none_match {
+            headers.insert("if-none-match", "*");
+        }
         if let Some(checksum) = &self.unsigned_checksum {
             // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html>
             headers.insert("x-amz-checksum-sha256", checksum.as_str());

@@ -135,6 +135,34 @@ impl Error {
             _ => false,
         }
     }
+
+    /// `true` if a condition of the request did not hold: `412 Precondition
+    /// Failed` / `PreconditionFailed`. For a create with `If-None-Match: *`,
+    /// an object is at the key.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>
+    #[must_use]
+    pub fn is_precondition_failed(&self) -> bool {
+        match self {
+            Self::Api(e) => {
+                !self.is_redirect()
+                    && (e.status == 412 || e.code.as_deref() == Some("PreconditionFailed"))
+            }
+            _ => false,
+        }
+    }
+
+    /// `true` if a conflicting request on the same key, such as a delete,
+    /// completed while the conditional write was under way (`409 Conflict` /
+    /// `ConditionalRequestConflict`): the write can be sent again. Of two
+    /// conditional writes of a key, the one that completes second is refused
+    /// with [`Error::is_precondition_failed`], not this.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>
+    #[must_use]
+    pub fn is_conditional_request_conflict(&self) -> bool {
+        !self.is_redirect() && self.code() == Some("ConditionalRequestConflict")
+    }
 }
 
 impl From<anyhow::Error> for Error {
@@ -184,6 +212,34 @@ mod tests {
         assert_eq!(err.status(), None);
         assert!(!err.is_not_found());
         assert_eq!(err.to_string(), "boom");
+    }
+
+    fn api(status: u16, code: Option<&str>) -> Error {
+        Error::Api(ApiError {
+            status,
+            code: code.map(str::to_string),
+            message: None,
+            details: String::new(),
+        })
+    }
+
+    #[test]
+    fn test_precondition_failed_and_conditional_conflict() {
+        assert!(api(412, Some("PreconditionFailed")).is_precondition_failed());
+        assert!(api(412, None).is_precondition_failed());
+        assert!(api(400, Some("PreconditionFailed")).is_precondition_failed());
+        assert!(!api(301, Some("PreconditionFailed")).is_precondition_failed());
+        assert!(!api(409, Some("ConditionalRequestConflict")).is_precondition_failed());
+        assert!(!api(404, Some("NoSuchKey")).is_precondition_failed());
+        assert!(!Error::Other("boom".into()).is_precondition_failed());
+
+        assert!(api(409, Some("ConditionalRequestConflict")).is_conditional_request_conflict());
+        // Another conflict is not one of a conditional write.
+        assert!(!api(409, Some("OperationAborted")).is_conditional_request_conflict());
+        assert!(!api(409, None).is_conditional_request_conflict());
+        // A redirect is never an S3 error (#96).
+        assert!(!api(307, Some("ConditionalRequestConflict")).is_conditional_request_conflict());
+        assert!(!api(412, Some("PreconditionFailed")).is_conditional_request_conflict());
     }
 
     #[test]
