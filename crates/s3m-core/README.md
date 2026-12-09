@@ -202,6 +202,13 @@ per-request page limits. Each action still sends exactly one request, so
 following pages is up to the caller. Code that uses `::new()` or
 `..Default::default()` is unaffected.
 
+`DeleteObjectOutput` is `#[non_exhaustive]` and gained `marker_flag`
+(`x-amz-delete-marker` as answered, `None` when absent). It can no longer be
+built with a struct literal outside s3m-core, not even with
+`..Default::default()`; read its fields, or match it with a pattern that ends
+with `..`. `HeadAnswer` (from `HeadObject::answer`) is `#[non_exhaustive]` from
+the start.
+
 `RequestOptions::set_retries` now keeps at least one attempt and caps values
 above `u32::MAX`, instead of silently falling back to 3. The retry count is a
 number of attempts and applies to single-part uploads too.
