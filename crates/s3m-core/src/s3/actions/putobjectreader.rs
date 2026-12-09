@@ -1,0 +1,132 @@
+//! `PutObject` with a body read once from a reader.
+//!
+//! The caller gives the length and the SHA-256 of the body, so the request is
+//! signed without reading the body first, and the body is read once, as it is
+//! sent, in chunks of the framing size: memory does not grow with its size.
+//! A body is consumed by the request: a request that fails is not retried
+//! here, since its body cannot be read again.
+//!
+//! A signed request carries the SHA-256 as `x-amz-content-sha256`, and the
+//! server refuses a body that is not that digest. An unsigned one
+//! (`no_sign_request`) carries it as `x-amz-checksum-sha256`, which the server
+//! checks the same way.
+
+use crate::s3::error::{Error, Result};
+use crate::s3::{
+    S3,
+    actions::{Action, response_error, upload_response_headers},
+    options::RequestOptions,
+    request,
+};
+use base64ct::{Base64, Encoding};
+use reqwest::Method;
+use std::{collections::BTreeMap, fmt};
+use tokio::io::AsyncRead;
+
+pub struct PutObjectReader<'a, R> {
+    key: &'a str,
+    body: R,
+    length: u64,
+    sha256: [u8; 32],
+    // The SHA-256 in base64, sent as `x-amz-checksum-sha256` when the request is
+    // not signed.
+    unsigned_checksum: Option<String>,
+}
+
+impl<R> fmt::Debug for PutObjectReader<'_, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PutObjectReader")
+            .field("key", &self.key)
+            .field("length", &self.length)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a, R: AsyncRead + Unpin + Send + 'static> PutObjectReader<'a, R> {
+    /// Upload the `length` bytes of `body`, whose SHA-256 is `sha256`, as the
+    /// object `key`.
+    ///
+    /// `body` has to end at `length` bytes: after them, one more read tells a
+    /// body that ended from a longer one, and waits for the reader. A reader
+    /// that stays open (a pipe, a socket) is passed as `reader.take(length)`.
+    #[must_use]
+    pub const fn new(key: &'a str, body: R, length: u64, sha256: [u8; 32]) -> Self {
+        Self {
+            key,
+            body,
+            length,
+            sha256,
+            unsigned_checksum: None,
+        }
+    }
+
+    /// Send the request, and return the response headers s3m reports, with the
+    /// `ETag`. Of `globals`, only `throttle` applies: the body is sent as it is
+    /// read (no compression or encryption), and a request that fails is not
+    /// retried, since the body cannot be read again.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` if the body is not `length` bytes long or cannot be
+    /// read, if the request cannot be sent, or if the server refuses it (a body
+    /// whose SHA-256 is not `sha256` is refused by the server).
+    pub async fn request(
+        mut self,
+        s3: &S3,
+        globals: &RequestOptions,
+    ) -> Result<BTreeMap<&'static str, String>> {
+        let length = usize::try_from(self.length)
+            .map_err(|_| Error::Other(format!("a body of {} bytes is too long", self.length)))?;
+        if s3.no_sign_request {
+            self.unsigned_checksum = Some(Base64::encode_string(&self.sha256));
+        }
+        let (url, headers) = self.sign(s3, &self.sha256, None, Some(length))?;
+        let response = request::request_with_reader(
+            s3.into(),
+            url,
+            self.http_method()?,
+            &headers,
+            self.body,
+            self.length,
+            globals.throttle,
+        )
+        .await?;
+
+        if response.status().is_success() {
+            let mut report = upload_response_headers(response.headers());
+            if let Some(etag) = response.headers().get("ETag") {
+                report.insert("ETag", etag.to_str()?.to_string());
+            }
+            Ok(report)
+        } else {
+            Err(response_error(response).await)
+        }
+    }
+}
+
+impl<R> Action for PutObjectReader<'_, R> {
+    fn http_method(&self) -> Result<Method> {
+        Ok(Method::PUT)
+    }
+
+    fn headers(&self) -> Option<BTreeMap<&str, &str>> {
+        let mut headers = BTreeMap::new();
+        if let Some(checksum) = &self.unsigned_checksum {
+            // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html>
+            headers.insert("x-amz-checksum-sha256", checksum.as_str());
+        }
+        (!headers.is_empty()).then_some(headers)
+    }
+
+    fn query_pairs(&self) -> Option<BTreeMap<&str, &str>> {
+        None
+    }
+
+    fn path(&self) -> Option<Vec<&str>> {
+        Some(self.key.split('/').collect())
+    }
+}
+
+#[cfg(test)]
+#[path = "putobjectreader_tests.rs"]
+mod tests;

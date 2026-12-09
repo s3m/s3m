@@ -1,0 +1,185 @@
+use super::PutObjectReader;
+use crate::s3::{Credentials, Region, RequestOptions, S3};
+use anyhow::{Result, ensure};
+use secrecy::SecretString;
+use std::{fmt::Write as _, io::Cursor};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
+
+fn loopback_s3(endpoint: String) -> S3 {
+    S3::new(
+        &Credentials::new("test", &SecretString::new("test".into())),
+        &Region::custom("test", endpoint),
+        Some("bucket".into()),
+        false,
+    )
+}
+
+/// Bytes that are not text, longer than several chunks of the framing size.
+fn body(len: usize) -> Vec<u8> {
+    (0..len)
+        .map(|at| u8::try_from(at % 251).unwrap_or_default())
+        .collect()
+}
+
+fn sha256(bytes: &[u8]) -> [u8; 32] {
+    let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+    let mut out = [0; 32];
+    out.copy_from_slice(digest.as_ref());
+    out
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().fold(String::new(), |mut out, byte| {
+        let _ = write!(out, "{byte:02x}");
+        out
+    })
+}
+
+#[tokio::test]
+async fn sends_the_body_once_signed_with_the_given_length_and_digest() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let bytes = body(300 * 1024 + 7);
+    let digest = sha256(&bytes);
+    let put = server
+        .mock("PUT", "/bucket/dir/key")
+        .match_header("x-amz-content-sha256", hex(&digest).as_str())
+        .match_header("content-length", bytes.len().to_string().as_str())
+        .match_header(
+            "authorization",
+            mockito::Matcher::Regex("x-amz-content-sha256".into()),
+        )
+        .match_header("x-amz-checksum-sha256", mockito::Matcher::Missing)
+        .match_body(bytes.clone())
+        .with_header("ETag", "\"etag\"")
+        .create_async()
+        .await;
+
+    let length = u64::try_from(bytes.len())?;
+    let action = PutObjectReader::new("dir/key", Cursor::new(bytes), length, digest);
+    let report = action.request(&s3, &RequestOptions::default()).await?;
+
+    put.assert_async().await;
+    ensure!(report.get("ETag").map(String::as_str) == Some("\"etag\""));
+    Ok(())
+}
+
+/// Without a signature there is no `x-amz-content-sha256` to check: the digest
+/// goes as `x-amz-checksum-sha256`, which the server checks the same way.
+#[tokio::test]
+async fn an_unsigned_upload_carries_its_digest_as_a_checksum() -> Result<()> {
+    use base64ct::{Base64, Encoding};
+
+    let mut server = mockito::Server::new_async().await;
+    let s3 = S3::new(
+        &Credentials::new("test", &SecretString::new("test".into())),
+        &Region::custom("test", server.url()),
+        Some("bucket".into()),
+        true,
+    );
+    let bytes = body(1000);
+    let digest = sha256(&bytes);
+    let put = server
+        .mock("PUT", "/bucket/key")
+        .match_header(
+            "x-amz-checksum-sha256",
+            Base64::encode_string(&digest).as_str(),
+        )
+        .match_header("authorization", mockito::Matcher::Missing)
+        .match_body(bytes.clone())
+        .create_async()
+        .await;
+
+    let action = PutObjectReader::new("key", Cursor::new(bytes), 1000, digest);
+    action.request(&s3, &RequestOptions::default()).await?;
+    put.assert_async().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_empty_body_is_sent_as_one() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let put = server
+        .mock("PUT", "/bucket/key")
+        .match_header("content-length", "0")
+        .match_header("x-amz-content-sha256", hex(&sha256(b"")).as_str())
+        .create_async()
+        .await;
+
+    PutObjectReader::new("key", Cursor::new(Vec::new()), 0, sha256(b""))
+        .request(&s3, &RequestOptions::default())
+        .await?;
+    put.assert_async().await;
+    Ok(())
+}
+
+/// A body that is not the length it was signed for fails the request with
+/// what is wrong, and the server does not answer it as a stored object.
+///
+/// A longer body fails whether its extra bytes come in the read that completes
+/// the length or in a later one: at a frame boundary, past a chained reader's
+/// first part, or after no bytes at all.
+#[tokio::test]
+async fn a_body_of_another_length_fails() -> Result<()> {
+    const ENDED: &str = "ended before its signed content length";
+    const LONGER: &str = "longer than its signed content length";
+    const FRAME: usize = 128 * 1024;
+    for (signed, sent, told) in [
+        (10, 9, ENDED),
+        (9, 10, LONGER),
+        (0, 5, LONGER),
+        (FRAME, FRAME + 1, LONGER),
+        (2 * FRAME, 2 * FRAME + 1, LONGER),
+        (300 * 1024, 300 * 1024 + 1, LONGER),
+        (2 * FRAME, 2 * FRAME - 1, ENDED),
+    ] {
+        refused(signed, Cursor::new(body(sent)), told).await?;
+    }
+    let chained = Cursor::new(body(2 * FRAME)).chain(Cursor::new(body(10)));
+    refused(2 * FRAME, chained, LONGER).await
+}
+
+/// `reader`, sent for `signed` bytes, fails with an error that says `told`, and
+/// the server does not answer it as a stored object.
+async fn refused(
+    signed: usize,
+    reader: impl AsyncRead + Unpin + Send + 'static,
+    told: &str,
+) -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let put = server
+        .mock("PUT", "/bucket/key")
+        .expect(0)
+        .create_async()
+        .await;
+    let action = PutObjectReader::new("key", reader, signed as u64, [0; 32]);
+    let Err(error) = action.request(&s3, &RequestOptions::default()).await else {
+        anyhow::bail!("a body signed for {signed} bytes was sent with another length");
+    };
+    ensure!(error.to_string().contains(told), "{signed}: {error}");
+    put.assert_async().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_refusal_is_the_server_error() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    server
+        .mock("PUT", "/bucket/key")
+        .with_status(400)
+        .with_body("<Error><Code>XAmzContentSHA256Mismatch</Code></Error>")
+        .create_async()
+        .await;
+
+    let Err(error) = PutObjectReader::new("key", Cursor::new(b"abc".to_vec()), 3, [0; 32])
+        .request(&s3, &RequestOptions::default())
+        .await
+    else {
+        anyhow::bail!("a refused upload succeeded");
+    };
+    ensure!(error.code() == Some("XAmzContentSHA256Mismatch"), "{error}");
+    Ok(())
+}

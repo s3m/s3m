@@ -70,6 +70,30 @@ fn handle(err: Error) {
 }
 ```
 
+### Uploading from a reader
+
+`PutObjectReader` uploads a body from any `AsyncRead` (memory, an open file,
+one without a name) whose length and SHA-256 the caller knows: the request is
+signed with that digest and the body is read once, as it is sent, in 128 KiB
+chunks, so memory does not grow with its size. A body that is not that length
+fails the request, and the server refuses one that is not that digest (sent as
+`x-amz-content-sha256`, or as `x-amz-checksum-sha256` when the request is not
+signed). The body has to end at that length: a reader that stays open, such as
+a pipe, is passed as `reader.take(length)`. The body is consumed: retry with a
+new reader.
+
+```rust
+use s3m_core::{RequestOptions, S3, s3::actions::PutObjectReader};
+
+async fn put(s3: &S3, bytes: Vec<u8>, sha256: [u8; 32]) -> s3m_core::Result<()> {
+    let length = bytes.len() as u64;
+    PutObjectReader::new("path/file.dat", std::io::Cursor::new(bytes), length, sha256)
+        .request(s3, &RequestOptions::new())
+        .await?;
+    Ok(())
+}
+```
+
 ### Object Lock (WORM)
 
 [`ObjectLock`] carries per-upload retention and legal-hold settings; pass it via

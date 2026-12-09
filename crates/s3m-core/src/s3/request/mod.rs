@@ -5,7 +5,7 @@ use crate::s3::{
     S3,
     error::{Error, Result},
 };
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
 use futures::stream::{self, TryStreamExt};
 use reqwest::{
     Client, RequestBuilder, Response,
@@ -25,9 +25,12 @@ use tokio_util::codec::{BytesCodec, FramedRead};
 use upload_stream::paced;
 use url::Url;
 
+mod reader;
 mod timeout;
 mod transport;
 mod upload_stream;
+
+pub(crate) use reader::request_with_reader;
 
 #[cfg(test)]
 pub(crate) use timeout::TEST_IDLE_TIMEOUT;
@@ -285,6 +288,21 @@ async fn send_file(
     );
 
     // Preserve the local read error when the transport reports a failed request.
+    // Boxed: the body's state is large, and the callers' futures stay small.
+    Box::pin(send_body(request, stream, progress, throttle, transport)).await
+}
+
+/// Send `request` with `stream` as its body, paced by `throttle`, reporting each
+/// chunk to `progress`. An error of the stream itself (a read error, a body
+/// that is not the length it was signed for) is the one returned, not the
+/// transport error that it causes.
+async fn send_body(
+    request: RequestBuilder,
+    stream: impl futures::Stream<Item = Result<BytesMut>> + Send + 'static,
+    progress: Option<ProgressCallback>,
+    throttle: Option<usize>,
+    transport: Option<&Transport>,
+) -> Result<Response> {
     let read_error = Arc::new(Mutex::new(None));
     let body_error = Arc::clone(&read_error);
     let stream = stream

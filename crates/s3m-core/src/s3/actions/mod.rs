@@ -49,6 +49,11 @@ pub use self::getobjectattributes::GetObjectAttributes;
 mod putobject;
 pub use self::putobject::PutObject;
 
+// PutObject with a body read once from a reader, of a known length and SHA-256
+// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>
+mod putobjectreader;
+pub use self::putobjectreader::PutObjectReader;
+
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObjectAcl.html>
 mod putobjectacl;
 pub use self::putobjectacl::PutObjectAcl;
