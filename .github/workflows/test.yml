@@ -135,3 +135,10 @@ jobs:
           --test integration_stdin
           --test integration_streaming_retries
           --test integration_upload_options
+
+      # A client without a proxy, in a process whose environment names one.
+      # Not on Windows, where the system proxy settings are not only the
+      # environment.
+      - name: test (s3m-core without a proxy)
+        if: runner.os == 'macOS'
+        run: cargo test -p s3m-core --test without_proxy_env

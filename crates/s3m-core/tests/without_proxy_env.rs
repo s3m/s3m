@@ -50,9 +50,12 @@ fn a_client_without_proxy_ignores_the_proxy_environment() -> Result<()> {
     ] {
         command.env(name, &proxy_url);
     }
+    // Nothing that turns the environment's proxy off: no NO_PROXY, and no
+    // REQUEST_METHOD (a CGI environment, where the system proxy is not read).
     command
         .env_remove("NO_PROXY")
         .env_remove("no_proxy")
+        .env_remove("REQUEST_METHOD")
         .stdout(Stdio::piped());
     let mut child = command.spawn()?;
 
