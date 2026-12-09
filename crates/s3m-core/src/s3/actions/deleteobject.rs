@@ -14,9 +14,15 @@ use std::collections::BTreeMap;
 /// struct surfaces that so callers can tell "masked with a delete marker" apart
 /// from "version permanently removed".
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DeleteObjectOutput {
+    /// Whether `x-amz-delete-marker` said `true`.
     pub delete_marker: bool,
     pub version_id: Option<String>,
+    /// `x-amz-delete-marker` as answered: `None` when the answer has none,
+    /// so that an explicit `false` (the version deleted held data) is told
+    /// apart from a flag that was not given.
+    pub marker_flag: Option<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -70,13 +76,15 @@ impl<'a> DeleteObject<'a> {
         if response.status().is_success() {
             // Two different versions, or flags, name no one deleted version.
             let headers = response.headers();
-            let delete_marker = response_text(headers, "x-amz-delete-marker", "DeleteObject")?
-                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            let marker_flag = response_text(headers, "x-amz-delete-marker", "DeleteObject")?
+                .map(|v| v.eq_ignore_ascii_case("true"));
+            let delete_marker = marker_flag == Some(true);
             let version_id = response_text(headers, "x-amz-version-id", "DeleteObject")?
                 .map(ToString::to_string);
             Ok(DeleteObjectOutput {
                 delete_marker,
                 version_id,
+                marker_flag,
             })
         } else {
             Err(response_error(response).await)

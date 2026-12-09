@@ -88,6 +88,16 @@ pub async fn handle(s3: &S3, action: Action) -> Result<()> {
                         "{target_key}: the delete of version {asked}, found holding data, answered for a delete marker; not confirmed"
                     ));
                 }
+                // The other way round: a marker replaced by data in between
+                // (the `null` version of a suspended bucket) was deleted as
+                // data, which is not what the lookup found.
+                if let (Some(asked), Some(VersionLookup::Marker)) = (version_id, found)
+                    && output.marker_flag == Some(false)
+                {
+                    return Err(anyhow!(
+                        "{target_key}: the delete of version {asked}, found as a delete marker, answered for a version holding data; not confirmed"
+                    ));
+                }
                 println!(
                     "{}",
                     single_delete_message(target_key, version_id, found, &output)

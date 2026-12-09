@@ -931,6 +931,43 @@ mod delete_version {
         delete.assert();
     }
 
+    /// A version found as a delete marker and deleted as one holding data
+    /// (replaced in between, as the `null` version of a suspended bucket
+    /// can be) is not reported as a delete marker deleted. A delete that
+    /// gives no flag is taken as the lookup found it.
+    #[test]
+    fn a_marker_deleted_as_data_is_not_reported_done() {
+        let mut server = Server::new();
+        let head = head(&mut server, 405, MARKER);
+        let delete = server
+            .mock("DELETE", "/bucket/dir/file.iso")
+            .match_query(version("v1"))
+            .with_status(204)
+            .with_header("x-amz-version-id", "v1")
+            .with_header("x-amz-delete-marker", "false")
+            .expect(1)
+            .create();
+        let out = rm(&server);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains(
+                "found as a delete marker, answered for a version holding data; not confirmed"
+            ),
+            "{stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+        head.assert();
+        delete.assert();
+
+        deleted(
+            405,
+            MARKER,
+            false,
+            "dir/file.iso: deleted delete marker v1\n",
+        );
+    }
+
     /// A delete answered for another version says nothing of this one.
     #[test]
     fn a_delete_answered_for_another_version_is_not_reported_done() {
