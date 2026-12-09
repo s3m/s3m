@@ -89,8 +89,9 @@ impl<'a> CompleteMultipartUpload<'a> {
     /// Create the object only if no object is at its key (`If-None-Match: *`):
     /// otherwise the server refuses the completion with `412`, which
     /// [`Error::is_precondition_failed`] tells. Cloudflare R2 then aborts the
-    /// upload; AWS does not say, so abort it
-    /// ([`AbortMultipartUpload`](super::AbortMultipartUpload)) to drop its parts.
+    /// upload; AWS does not say, so abort it with
+    /// [`AbortMultipartUpload::request_if_open`](super::AbortMultipartUpload::request_if_open)
+    /// to drop its parts (an upload that R2 aborted already is not an error).
     /// A `409` ([`Error::is_conditional_request_conflict`]) means the whole
     /// upload is started again, from `CreateMultipartUpload`. AWS honours the
     /// condition only on a signed request.

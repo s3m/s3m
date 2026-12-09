@@ -120,8 +120,12 @@ An object over the 5 GiB of a single PUT goes up in parts:
 `CreateMultipartUpload`, then `UploadPartReader` for each part (from a reader of
 a known length and SHA-256, read once, like `PutObjectReader`; it gives the
 part's `ETag`), then `CompleteMultipartUpload`. Its `if_none_match()` completes
-the object only if no object is at its key; after a refusal, abort the upload
-with `AbortMultipartUpload` to drop its parts.
+the object only if no object is at its key; after a refusal, drop its parts
+with `AbortMultipartUpload::request_if_open` (Cloudflare R2 has aborted the
+upload already). An unsigned `UploadPartReader` sends the part's
+`x-amz-checksum-sha256`: on AWS, create the upload with
+`ChecksumAlgorithm::Sha256` and give each part's checksum on completion; R2
+refuses checksums on parts.
 
 `if_none_match()` on `PutObjectReader` or `PutObject` stores the object only if
 no object is at its key (`If-None-Match: *`); a refusal is

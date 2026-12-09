@@ -8,6 +8,14 @@
 //! larger file) is passed as `reader.take(length)`. A part is consumed by the
 //! request: a request that fails is not retried here.
 //!
+//! An unsigned request (`no_sign_request`) carries the SHA-256 as
+//! `x-amz-checksum-sha256`, for the server to check the part. AWS then wants
+//! the upload created with `ChecksumAlgorithm::Sha256` (`CreateMultipartUpload`)
+//! and each part's checksum given on completion (`Part::checksum`); Cloudflare
+//! R2 refuses checksums on parts (`501 NotImplemented`), so an unsigned
+//! multipart upload does not work there. Signed requests send no checksum
+//! header: the signature covers the digest.
+//!
 //! <https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html>
 
 use crate::s3::error::{Error, Result};
@@ -103,17 +111,24 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> UploadPartReader<'a, R> {
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }
-        // The ETag is what the completion names the part by: none confirms nothing.
+        // The ETag is what the completion names the part by: none confirms nothing,
+        // and neither does an empty one, quoted or not.
         match response.headers().get("ETag") {
-            Some(etag) if !etag.as_bytes().trim_ascii().is_empty() => {
-                Ok(etag.to_str()?.to_string())
-            }
+            Some(etag) if !unquoted(etag.as_bytes()).is_empty() => Ok(etag.to_str()?.to_string()),
             _ => Err(Error::Other(format!(
                 "UploadPart answered part {} without an ETag",
                 self.part_number
             ))),
         }
     }
+}
+
+/// An `ETag` without the blanks and the quotes around it.
+fn unquoted(etag: &[u8]) -> &[u8] {
+    let etag = etag.trim_ascii();
+    etag.strip_prefix(b"\"")
+        .and_then(|inner| inner.strip_suffix(b"\""))
+        .unwrap_or(etag)
 }
 
 impl<R> Action for UploadPartReader<'_, R> {
