@@ -19,6 +19,7 @@ pub struct HeadObject<'a> {
 /// that is a delete marker is a 405 with `x-amz-delete-marker: true`,
 /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_HeadObject.html>).
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct HeadAnswer {
     /// The HTTP status of the answer.
     pub status: u16,
@@ -58,11 +59,15 @@ impl<'a> HeadObject<'a> {
     }
 
     /// The answer whatever its status: an error status is an answer too.
+    /// A transport that refuses a status before any action sees it
+    /// (`S3::strict_status`, for a status outside the documented ones) still
+    /// returns that error.
     ///
     /// # Errors
     ///
-    /// Will return `Err` if the request can not be made, or if the answer
-    /// has two different `ETag`s.
+    /// Will return `Err` if the request can not be made, if the transport
+    /// refuses the status, or if the answer gives different values for its
+    /// `ETag`, `x-amz-version-id` or `x-amz-delete-marker`.
     pub async fn answer(&self, s3: &S3) -> Result<HeadAnswer> {
         let response = self.send(s3).await?;
         Ok(HeadAnswer {

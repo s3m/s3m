@@ -873,6 +873,50 @@ mod delete_version {
         }
     }
 
+    /// Two different versions, or delete marker flags, in one answer name
+    /// no one version.
+    #[test]
+    fn a_lookup_with_two_versions_deletes_nothing() {
+        refused(
+            200,
+            &[("x-amz-version-id", "other"), ("x-amz-version-id", "v1")],
+            "HeadObject answered with more than one x-amz-version-id",
+        );
+        refused(
+            405,
+            &[
+                ("x-amz-version-id", "v1"),
+                ("x-amz-delete-marker", "true"),
+                ("x-amz-delete-marker", "false"),
+            ],
+            "HeadObject answered with more than one x-amz-delete-marker",
+        );
+    }
+
+    /// A delete answered for another version says nothing of this one.
+    #[test]
+    fn a_delete_answered_for_another_version_is_not_reported_done() {
+        let mut server = Server::new();
+        let head = head(&mut server, 200, NAMED);
+        let delete = server
+            .mock("DELETE", "/bucket/dir/file.iso")
+            .match_query(version("v1"))
+            .with_status(204)
+            .with_header("x-amz-version-id", "v2")
+            .expect(1)
+            .create();
+        let out = rm(&server);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{stderr}");
+        assert!(
+            stderr.contains("the delete of version v1 answered for version v2; not confirmed"),
+            "{stderr}"
+        );
+        assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+        head.assert();
+        delete.assert();
+    }
+
     #[test]
     fn an_empty_version_id_sends_nothing() {
         let mut server = Server::new();

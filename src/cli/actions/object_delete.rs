@@ -72,6 +72,14 @@ pub async fn handle(s3: &S3, action: Action) -> Result<()> {
                     .bypass_governance(bypass_governance)
                     .request(target_s3)
                     .await?;
+                // An answer for another version says nothing of this one.
+                if let (Some(asked), Some(answered)) = (version_id, output.version_id.as_deref())
+                    && asked != answered
+                {
+                    return Err(anyhow!(
+                        "{target_key}: the delete of version {asked} answered for version {answered}; not confirmed"
+                    ));
+                }
                 println!(
                     "{}",
                     single_delete_message(target_key, version_id, found, &output)
@@ -291,7 +299,7 @@ fn check_version_target(
     {
         return Err(anyhow!("--version-id cannot be empty"));
     }
-    if version_id.is_some() && (other_mode || count_delete_targets(targets) > 1) {
+    if other_mode || (version_id.is_some() && count_delete_targets(targets) > 1) {
         return Err(anyhow!("--version-id expects exactly one object target"));
     }
     Ok(())
@@ -305,8 +313,10 @@ fn single_delete_target<'a>(
     targets: &'a [DeleteGroup],
     version_id: Option<&'a str>,
 ) -> Result<(&'a S3, &'a str, Option<&'a str>)> {
-    if let Some(group) = targets.first()
-        && let Some(object) = group.objects.first()
+    // The one target, in whichever group has it.
+    if let Some((group, object)) = targets
+        .iter()
+        .find_map(|group| group.objects.first().map(|object| (group, object)))
     {
         let own = object.version_id.as_deref();
         return match (version_id, own) {
@@ -713,6 +723,12 @@ mod tests {
                 .map(|(_, _, version)| version)
         };
         assert_eq!(version(&own, None).unwrap(), Some("v1"));
+        // The one target in a later group is the one deleted, with its version.
+        let mut later = group(vec![]);
+        later.extend(group(vec![one("two", Some("v3"))]));
+        let (_, key, version_of_later) =
+            single_delete_target(&fallback, "fallback", &later, None).unwrap();
+        assert_eq!((key, version_of_later), ("two", Some("v3")));
         assert_eq!(version(&own, Some("v1")).unwrap(), Some("v1"));
         assert_eq!(version(&plain, Some("v2")).unwrap(), Some("v2"));
         assert!(version(&own, Some("v2")).is_err());
@@ -727,6 +743,9 @@ mod tests {
         let own_two = group(vec![one("a", Some("v1")), one("b", Some("v2"))]);
         assert!(check_version_target(None, false, &two).is_ok());
         assert!(check_version_target(None, true, &[]).is_ok());
+        assert!(check_version_target(None, true, &single).is_ok());
+        // A target's own version with a mode that deletes something else.
+        assert!(check_version_target(None, true, &group(vec![one("a", Some("v1"))])).is_err());
         assert!(check_version_target(Some("v1"), false, &single).is_ok());
         // Each target with its own version: a DeleteObjects sends each.
         assert!(check_version_target(None, false, &own_two).is_ok());
