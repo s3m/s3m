@@ -2832,6 +2832,47 @@ mod tests {
         }
     }
 
+    /// Without a bucket in the path, the state of an upload follows the
+    /// route its requests take: `http://host/base/` sends `/base//key`, so its
+    /// upload is not the one of `http://host/base` (#115). The keys of a
+    /// bucket-less root endpoint and of a bucket are as they were.
+    #[test]
+    fn a_bucketless_endpoint_keeps_the_upload_of_its_own_route() {
+        let at = |endpoint: &str, bucket: Option<&str>| {
+            S3::new(
+                &Credentials::new("id", &SecretString::new("secret".into())),
+                &Region::custom("region", endpoint),
+                bucket.map(Into::into),
+                false,
+            )
+        };
+        let [plain, slash, slashes] = ["http://h/base", "http://h/base/", "http://h/base//"]
+            .map(|endpoint| at(endpoint, None).upload_host());
+        assert_eq!(plain, "v2-endpoint=http%3A%2F%2Fh%2Fbase&bucket=");
+        assert!(plain != slash && slash != slashes && plain != slashes);
+        for endpoint in ["http://h", "http://h/"] {
+            assert_eq!(
+                at(endpoint, None).upload_host(),
+                "v2-endpoint=http%3A%2F%2Fh&bucket="
+            );
+        }
+        for endpoint in ["http://h/base", "http://h/base/", "http://h/base//"] {
+            assert_eq!(
+                at(endpoint, Some("b")).upload_host(),
+                "v2-endpoint=http%3A%2F%2Fh%2Fbase&bucket=b"
+            );
+        }
+        // The saved upload of one route is not found from another.
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::new(&at("http://h/base", None), "key", "hash", 1, dir.path()).unwrap();
+        db.save_upload_id("plain").unwrap();
+        drop(db);
+        let other = Db::new(&at("http://h/base/", None), "key", "hash", 1, dir.path()).unwrap();
+        assert_eq!(other.upload_id().unwrap(), None);
+        let same = Db::new(&at("http://H:80/base", None), "key", "hash", 1, dir.path()).unwrap();
+        assert_eq!(same.upload_id().unwrap().as_deref(), Some("plain"));
+    }
+
     #[test]
     fn previous_v2_endpoint_spelling_keeps_its_saved_upload() {
         let dir = tempfile::tempdir().unwrap();

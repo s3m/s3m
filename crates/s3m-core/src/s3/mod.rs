@@ -206,9 +206,24 @@ impl S3 {
         let endpoint = if raw.contains(['@', '?', '#']) {
             format!("blake3:{}", blake3::hash(raw.as_bytes()))
         } else if normalize {
+            // The route of the requests: with a bucket, the endpoint without
+            // its trailing slashes, as `endpoint` sends it; without one, the
+            // path as it is (`/base/` sends `/base//key`), only the root's
+            // slash dropped, so `http://host/base/` is not `http://host/base`.
             Self::base_url(raw).map_or_else(
                 |_| raw.to_owned(),
-                |url| url.as_str().trim_end_matches('/').to_owned(),
+                |url| {
+                    if !bucket.is_empty() {
+                        url.as_str().trim_end_matches('/').to_owned()
+                    } else if url.path() == "/" {
+                        url.as_str()
+                            .strip_suffix('/')
+                            .unwrap_or(url.as_str())
+                            .to_owned()
+                    } else {
+                        url.as_str().to_owned()
+                    }
+                },
             )
         } else {
             raw.to_owned()
