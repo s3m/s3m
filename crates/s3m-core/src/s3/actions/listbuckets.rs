@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, body, response_error},
     s3::responses::ListAllMyBucketsResult,
     s3::{S3, request, tools},
 };
@@ -42,7 +42,8 @@ impl ListBuckets {
         )
         .await?;
         if response.status().is_success() {
-            let buckets: ListAllMyBucketsResult = from_str(&response.text().await?)?;
+            let buckets: ListAllMyBucketsResult =
+                from_str(&body::text_within(response, body::XML_LIMIT).await?)?;
             Ok(buckets)
         } else {
             Err(response_error(response).await)

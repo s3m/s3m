@@ -18,6 +18,8 @@ use std::{collections::BTreeMap, fmt::Write};
 use url::Url;
 
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListBuckets.html>
+mod body;
+
 mod listbuckets;
 pub use self::listbuckets::ListBuckets;
 
@@ -269,7 +271,12 @@ pub async fn response_error(response: Response) -> Error {
     let endpoint = endpoint_authority(response.url()).to_owned();
 
     // A failed body read must still return the status for retry decisions.
-    api_error(status, &headers, response.text().await, &endpoint)
+    api_error(
+        status,
+        &headers,
+        body::text_within(response, body::ERROR_LIMIT).await,
+        &endpoint,
+    )
 }
 
 #[derive(serde::Deserialize)]
@@ -368,7 +375,7 @@ fn redirect_hint(status: StatusCode, headers: &HeaderMap, body: Option<&str>) ->
 pub(crate) fn api_error(
     status: StatusCode,
     headers: &HeaderMap,
-    body: reqwest::Result<String>,
+    body: std::result::Result<String, body::BodyError>,
     endpoint: &str,
 ) -> Error {
     let status_code = status.as_u16();
@@ -416,7 +423,7 @@ pub(crate) fn api_error(
                 detail.insert("Response", body);
             }
         }
-        Err(error) => {
+        Err(body::BodyError::Read(error)) => {
             let verb = if error.is_timeout() {
                 "Timed out reading"
             } else {
@@ -425,6 +432,12 @@ pub(crate) fn api_error(
             let note = format!("{verb} response body from {endpoint}");
             log::warn!("{note}: {}", error.without_url());
             detail.insert("Note", note);
+        }
+        Err(body::BodyError::TooLong { limit }) => {
+            detail.insert(
+                "Note",
+                format!("Response body from {endpoint} is longer than {limit} bytes, not read"),
+            );
         }
     }
 

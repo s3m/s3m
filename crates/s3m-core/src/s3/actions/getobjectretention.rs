@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, body, response_error},
     s3::responses::ObjectRetention,
     s3::{S3, request, tools},
 };
@@ -38,7 +38,9 @@ impl<'a> GetObjectRetention<'a> {
         .await?;
 
         if response.status().is_success() {
-            Ok(from_str(&response.text().await?)?)
+            Ok(from_str(
+                &body::text_within(response, body::XML_LIMIT).await?,
+            )?)
         } else {
             Err(response_error(response).await)
         }

@@ -1,0 +1,64 @@
+//! The bodies of S3 answers that are read whole (control answers and error
+//! documents), read up to a limit so an endpoint cannot make the process
+//! allocate without bound. Streamed downloads do not go through here.
+
+use crate::s3::error::Error;
+use reqwest::Response;
+
+/// The most bytes of a successful XML answer that are read. The largest
+/// legitimate one, a page of 1,000 entries with 1,024-byte keys escaped in
+/// XML, is about 8 MiB.
+pub(crate) const XML_LIMIT: usize = 32 << 20;
+
+/// The most bytes of an error document that are read: one is a few KiB.
+pub(crate) const ERROR_LIMIT: usize = 1 << 20;
+
+/// What was found reading a body that is read whole.
+#[derive(Debug)]
+pub(crate) enum BodyError {
+    /// The body could not be read.
+    Read(reqwest::Error),
+    /// The body is longer than `limit` bytes; it was not read past it.
+    TooLong { limit: usize },
+}
+
+impl From<BodyError> for Error {
+    fn from(err: BodyError) -> Self {
+        match err {
+            BodyError::Read(err) => Self::Http(err),
+            BodyError::TooLong { limit } => Self::Other(format!(
+                "the S3 answer is longer than {limit} bytes, and was not read"
+            )),
+        }
+    }
+}
+
+/// Read the body of `response` as text, refusing one longer than `limit`
+/// bytes: before reading when its `Content-Length` says so, otherwise once
+/// the bytes read pass it. Text that is not UTF-8 is read lossily, as
+/// `Response::text` does.
+pub(crate) async fn text_within(mut response: Response, limit: usize) -> Result<String, BodyError> {
+    let declared = response.content_length();
+    if declared.is_some_and(|len| usize::try_from(len).map_or(true, |len| len > limit)) {
+        return Err(BodyError::TooLong { limit });
+    }
+    // Reserve what is declared, never more than a small first step.
+    let first = declared
+        .and_then(|len| usize::try_from(len).ok())
+        .unwrap_or(0);
+    let mut bytes = Vec::with_capacity(first.min(64 << 10));
+    while let Some(chunk) = response.chunk().await.map_err(BodyError::Read)? {
+        if chunk.len() > limit.saturating_sub(bytes.len()) {
+            return Err(BodyError::TooLong { limit });
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+#[cfg(test)]
+#[path = "body_tests.rs"]
+mod tests;

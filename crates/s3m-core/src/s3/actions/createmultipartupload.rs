@@ -5,7 +5,7 @@
 
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, body, response_error},
     s3::object_lock::ObjectLock,
     s3::responses::{InitiateMultipartUploadResult, from_xml_root},
     s3::{S3, checksum::Checksum, request, tools},
@@ -58,7 +58,7 @@ impl<'a> CreateMultipartUpload<'a> {
         .await?;
 
         if response.status().is_success() {
-            let body = response.text().await?;
+            let body = body::text_within(response, body::XML_LIMIT).await?;
 
             // Log the response body for debugging purposes
             log::debug!("Response body: {body}");

@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, body, response_error},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
@@ -38,7 +38,7 @@ impl DeleteBucket {
         .await?;
 
         if response.status().is_success() {
-            Ok(response.text().await?)
+            Ok(body::text_within(response, body::XML_LIMIT).await?)
         } else {
             Err(response_error(response).await)
         }

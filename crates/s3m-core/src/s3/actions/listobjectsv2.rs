@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, body, response_error},
     s3::responses::{ListBucketResult, from_xml_root},
     s3::{S3, request, tools},
 };
@@ -50,8 +50,10 @@ impl ListObjectsV2 {
         .await?;
 
         if response.status().is_success() {
-            let objects: ListBucketResult =
-                from_xml_root(&response.text().await?, "ListBucketResult")?;
+            let objects: ListBucketResult = from_xml_root(
+                &body::text_within(response, body::XML_LIMIT).await?,
+                "ListBucketResult",
+            )?;
             Ok(objects)
         } else {
             Err(response_error(response).await)

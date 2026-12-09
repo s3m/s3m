@@ -5,7 +5,7 @@
 
 use crate::s3::error::Error;
 use crate::{
-    s3::actions::{Action, api_error, response_error, upload_response_headers},
+    s3::actions::{Action, api_error, body, response_error, upload_response_headers},
     s3::responses::{CompleteMultipartUploadResult, ErrorResponse, from_xml_root},
     s3::{S3, checksum::Checksum, endpoint_authority, request, tools},
 };
@@ -203,7 +203,7 @@ impl<'a> CompleteMultipartUpload<'a> {
         if response.status().is_success() {
             let status = response.status();
             let headers = response.headers().clone();
-            let body = response.text().await?;
+            let body = body::text_within(response, body::XML_LIMIT).await?;
 
             // S3 can answer 200 OK and still fail the upload, with an <Error> document
             // in the body (the response is only sent once processing finished).
