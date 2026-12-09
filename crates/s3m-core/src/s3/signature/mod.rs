@@ -460,11 +460,33 @@ mod tests {
             links.push((link.split('?').next().unwrap().to_string(), signature));
         }
         // The same path, the same host: the same signature.
-        let [plain, slash, slashes, _] = links.as_slice() else {
+        let [plain, slash, slashes, prefixed] = links.as_slice() else {
             panic!("four links");
         };
         assert_eq!(plain, slash);
         assert_eq!(plain, slashes);
+        // A path of the endpoint is not part of the host either: the link of
+        // `/p/` with the bucket `b` is the link of the bucket `p` and the key
+        // `b/k` at the root.
+        let rooted = S3::new(
+            &credentials,
+            &Region::Custom {
+                name: "us-east-1".to_string(),
+                endpoint: "http://h:9000".to_string(),
+            },
+            Some("p".into()),
+            false,
+        );
+        let mut sign = Signature::new(&rooted, "s3", Method::GET).unwrap();
+        sign.datetime = when;
+        let link = sign.presigned_url("b/k", 60).unwrap();
+        assert_eq!(
+            (
+                link.split('?').next().unwrap(),
+                link.split("X-Amz-Signature=").nth(1).unwrap()
+            ),
+            (prefixed.0.as_str(), prefixed.1.as_str())
+        );
     }
 
     #[test]
