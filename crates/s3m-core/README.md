@@ -182,7 +182,8 @@ under `s3m_core::s3::actions`, returning `ObjectLockConfiguration` / `ObjectRete
 `Error::is_redirect()` is an additive helper for detecting a 3xx S3 response.
 
 These changes are source-breaking only for code that builds the affected structs
-with a struct literal (compiler error E0063, missing fields):
+with a struct literal (compiler error E0063, missing fields) or takes one apart
+with a pattern that names every field (E0027; end the pattern with `..`):
 
 - `ListBuckets` gained `continuation_token`.
 - `ListMultipartUploads` gained `prefix`, `key_marker` and `upload_id_marker`.

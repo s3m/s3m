@@ -19,14 +19,28 @@ where
     }
 }
 
-/// A count, or `None` when it is empty or not a number: a malformed count
-/// must not make the whole answer unreadable.
+/// One count element, whatever is in it: its text, if it has any.
+#[derive(Deserialize)]
+struct CountElement {
+    #[serde(rename = "$text", default)]
+    text: Option<String>,
+}
+
+/// A count, or `None` unless there is exactly one count element and its text
+/// is a number: a malformed count (empty, not a number, with elements inside,
+/// given twice) must not make the whole answer unreadable.
 fn lenient_count<'de, D>(d: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let text = Option::<String>::deserialize(d)?;
-    Ok(text.and_then(|text| text.trim().parse().ok()))
+    let elements = Vec::<CountElement>::deserialize(d)?;
+    Ok(match elements.as_slice() {
+        [one] => one
+            .text
+            .as_deref()
+            .and_then(|text| text.trim().parse().ok()),
+        _ => None,
+    })
 }
 
 /// Owner information for the object
@@ -629,6 +643,8 @@ NextContinuationToken: null
             "<KeyCount></KeyCount>",
             "<KeyCount>-1</KeyCount>",
             "<KeyCount>abc</KeyCount>",
+            "<KeyCount><value>1</value></KeyCount>",
+            "<KeyCount>1</KeyCount><KeyCount>1</KeyCount>",
         ] {
             let read = page(&format!(
                 "{malformed}<Contents><Key>a</Key><Size>1</Size><LastModified>2026-12-09T00:00:00.000Z</LastModified></Contents>"
