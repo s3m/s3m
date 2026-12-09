@@ -234,6 +234,14 @@ fn a_version_or_a_flag_is_read_as_it_is_or_refused() -> Result<()> {
     ensure!(matches!(of(version, &[b"v1", b"v1"])?, Ok(Some(ref v)) if v == "v1"));
     // Any UTF-8, as it reads.
     ensure!(matches!(of(version, &["café".as_bytes()])?, Ok(Some(ref v)) if v == "café"));
+    // Exactly as sent: a no-break space or a line separator is part of the id.
+    ensure!(matches!(of(version, &["v1\u{a0}".as_bytes()])?, Ok(Some(ref v)) if v == "v1\u{a0}"));
+    ensure!(
+        matches!(of(version, &["a\u{2028}b".as_bytes()])?, Ok(Some(ref v)) if v == "a\u{2028}b")
+    );
+    ensure!(of(version, &["\u{a0}".as_bytes()])?.is_ok());
+    // A flag is `true` or `false` as it is, not padded with other spaces.
+    ensure!(of(marker, &["true\u{a0}".as_bytes()])?.is_err());
     for refused in [&[&b""[..]][..], &[b"  "], &[b"\xff"], &[b"v1", b"v2"]] {
         ensure!(of(version, refused)?.is_err(), "{refused:?}");
     }

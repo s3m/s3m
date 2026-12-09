@@ -95,9 +95,10 @@ impl<'a> HeadObject<'a> {
 /// versions, or delete marker flags, describe no one object.
 fn answer_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>> {
     response_etag(headers, "HeadObject")?;
-    // Present, a version or a flag is one that can be read (a version id
-    // may be any UTF-8, which the map below keeps as it reads).
-    response_text(headers, "x-amz-version-id", "HeadObject")?;
+    // Present, a version or a flag is one that can be read. The version id
+    // is given exactly as sent, not as the map below shows other headers
+    // (escaped for display), as callers compare it with the one asked for.
+    let version = response_text(headers, "x-amz-version-id", "HeadObject")?;
     response_text(headers, "x-amz-delete-marker", "HeadObject")?;
     let mut h: BTreeMap<String, String> = BTreeMap::new();
     for (key, value) in headers {
@@ -116,6 +117,9 @@ fn answer_headers(headers: &HeaderMap) -> Result<BTreeMap<String, String>> {
             Err(_) => header_text(value),
         };
         h.insert(key.as_str().to_string(), text);
+    }
+    if let Some(version) = version {
+        h.insert("x-amz-version-id".to_string(), version.to_string());
     }
     Ok(h)
 }
@@ -323,6 +327,28 @@ mod answer_tests {
             .answer(&self::s3(endpoint))
             .await?;
         ensure!(answer.headers.get("x-amz-version-id").map(String::as_str) == Some("café"));
+        // As sent, not as shown: a line separator is not escaped, so an id
+        // that spells out the escape is another id.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let endpoint = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).await;
+                let _ = stream
+                    .write_all(
+                        "HTTP/1.1 200 OK\r\nx-amz-version-id: a\u{2028}b\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .as_bytes(),
+                    )
+                    .await;
+            }
+        });
+        let answer = HeadObject::new("k", Some("a".into()))
+            .without_checksum()
+            .answer(&self::s3(endpoint))
+            .await?;
+        ensure!(answer.headers.get("x-amz-version-id").map(String::as_str) == Some("a\u{2028}b"));
         plain.assert_async().await;
         Ok(())
     }
