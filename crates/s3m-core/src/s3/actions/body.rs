@@ -47,7 +47,13 @@ pub(crate) async fn text_within(mut response: Response, limit: usize) -> Result<
         .and_then(|len| usize::try_from(len).ok())
         .unwrap_or(0);
     let mut bytes = Vec::with_capacity(first.min(64 << 10));
-    while let Some(chunk) = response.chunk().await.map_err(BodyError::Read)? {
+    // As `Response::text` does, a read error names the URL it was reading.
+    let url = response.url().clone();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| BodyError::Read(err.with_url(url.clone())))?
+    {
         if chunk.len() > limit.saturating_sub(bytes.len()) {
             return Err(BodyError::TooLong { limit });
         }

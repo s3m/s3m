@@ -135,3 +135,15 @@ async fn an_error_body_longer_than_the_limit_keeps_its_status() -> Result<()> {
         other => bail!("expected a 503 with its body not read, got {other:?}"),
     }
 }
+
+/// A body cut short is a read error that names the URL, as `Response::text`
+/// gives it.
+#[tokio::test]
+async fn a_read_error_names_its_url() -> Result<()> {
+    let head = "HTTP/1.1 200 OK\r\ncontent-length: 10\r\nconnection: close\r\n\r\n".to_string();
+    let url = answer_once(head, b"abc".to_vec())?;
+    match text_within(get(&url).await?, 10).await {
+        Err(BodyError::Read(err)) if err.url().is_some_and(|at| at.as_str() == url) => Ok(()),
+        other => bail!("expected a read error that names {url}, got {other:?}"),
+    }
+}
