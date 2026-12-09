@@ -66,6 +66,9 @@ pub use self::createmultipartupload::CreateMultipartUpload;
 mod uploadpart;
 pub use self::uploadpart::UploadPart;
 
+mod uploadpartreader;
+pub use self::uploadpartreader::UploadPartReader;
+
 mod streampart;
 pub use self::streampart::StreamPart;
 

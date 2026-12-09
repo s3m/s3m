@@ -116,6 +116,13 @@ signed). The body has to end at that length: a reader that stays open, such as
 a pipe, is passed as `reader.take(length)`. The body is consumed: retry with a
 new reader.
 
+An object over the 5 GiB of a single PUT goes up in parts:
+`CreateMultipartUpload`, then `UploadPartReader` for each part (from a reader of
+a known length and SHA-256, read once, like `PutObjectReader`; it gives the
+part's `ETag`), then `CompleteMultipartUpload`. Its `if_none_match()` completes
+the object only if no object is at its key; after a refusal, abort the upload
+with `AbortMultipartUpload` to drop its parts.
+
 `if_none_match()` on `PutObjectReader` or `PutObject` stores the object only if
 no object is at its key (`If-None-Match: *`); a refusal is
 `Error::is_precondition_failed()` (also for the second of two creates of the

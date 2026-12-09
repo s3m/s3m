@@ -10,10 +10,16 @@ use common::{RustFSContext, owned_bucket::OwnedBucket};
 use futures::TryStreamExt;
 use s3m_core::{
     Credentials, Region, RequestOptions, S3,
-    s3::actions::{GetObject, PutObject, PutObjectReader},
+    s3::actions::{
+        AbortMultipartUpload, CompleteMultipartUpload, CreateMultipartUpload, GetObject, Part,
+        PutObject, PutObjectReader, UploadPartReader,
+    },
 };
 use secrecy::SecretString;
-use std::io::{Cursor, Seek, Write};
+use std::{
+    collections::BTreeMap,
+    io::{Cursor, Seek, Write},
+};
 
 fn client(rustfs: &RustFSContext, bucket: &str) -> S3 {
     let credentials = Credentials::new(
@@ -205,4 +211,80 @@ async fn a_range_of_an_object_is_read() {
         .expect_err("a range past the end was read");
     assert_eq!(error.status(), Some(416), "{error}");
     assert_eq!(error.code(), Some("InvalidRange"), "{error}");
+}
+
+/// Upload `all` under `key` in parts of `part` bytes, each from a reader of a
+/// known length and digest, and complete it, only where no object is when
+/// `create` is set. Gives the completion's result, with the upload id.
+async fn multipart(
+    s3: &S3,
+    key: &str,
+    all: &[u8],
+    part: usize,
+    create: bool,
+) -> (String, Result<(), s3m_core::Error>) {
+    let options = RequestOptions::default();
+    let upload_id = CreateMultipartUpload::new(key, None, None, None, None)
+        .request(s3)
+        .await
+        .expect("create the upload")
+        .upload_id;
+    let mut parts = BTreeMap::new();
+    for (index, bytes) in all.chunks(part).enumerate() {
+        let number = u16::try_from(index + 1).unwrap();
+        let length = u64::try_from(bytes.len()).unwrap();
+        let etag = UploadPartReader::new(
+            key,
+            &upload_id,
+            number,
+            Cursor::new(bytes.to_vec()),
+            length,
+            sha256(bytes),
+        )
+        .request(s3, &options)
+        .await
+        .expect("upload a part");
+        parts.insert(
+            number,
+            Part {
+                etag,
+                number,
+                checksum: None,
+            },
+        );
+    }
+    let mut complete = CompleteMultipartUpload::new(key, &upload_id, parts, None);
+    if create {
+        complete = complete.if_none_match();
+    }
+    let completed = complete.request(s3).await.map(|_| ());
+    (upload_id, completed)
+}
+
+/// An object is uploaded in parts, each from a reader, and completed only
+/// where no object is: a second completion at its key is refused with `412`
+/// and leaves the first object as it was.
+#[tokio::test]
+async fn a_multipart_object_is_created_only_where_none_is() {
+    const PART: usize = 5 << 20;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "multipart").await;
+    let s3 = client(&rustfs, &bucket.name);
+
+    let first = content(2 * PART + 1000);
+    let (_, completed) = multipart(&s3, "key", &first, PART, true).await;
+    completed.expect("complete the first upload");
+    assert_eq!(object(&s3, "key").await, first);
+
+    let mut second = content(PART + 10);
+    second.reverse();
+    let (upload_id, completed) = multipart(&s3, "key", &second, PART, true).await;
+    let error = completed.expect_err("a second object was completed at the key");
+    assert!(error.is_precondition_failed(), "{error}");
+    assert_eq!(object(&s3, "key").await, first);
+    // Its parts are dropped; an upload the server aborted already is fine.
+    AbortMultipartUpload::new("key", &upload_id)
+        .request_if_open(&s3)
+        .await
+        .expect("abort the refused upload");
 }

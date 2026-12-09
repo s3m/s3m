@@ -22,6 +22,7 @@ pub struct CompleteMultipartUpload<'a> {
     upload_id: &'a str,
     parts: BTreeMap<u16, Part>,
     additional_checksum: Option<Checksum>,
+    if_none_match: bool,
 }
 
 impl Serialize for CompleteMultipartUpload<'_> {
@@ -81,7 +82,33 @@ impl<'a> CompleteMultipartUpload<'a> {
             upload_id,
             parts,
             additional_checksum,
+            if_none_match: false,
         }
+    }
+
+    /// Create the object only if no object is at its key (`If-None-Match: *`):
+    /// otherwise the server refuses the completion with `412`, which
+    /// [`Error::is_precondition_failed`] tells. Cloudflare R2 then aborts the
+    /// upload; AWS does not say, so abort it
+    /// ([`AbortMultipartUpload`](super::AbortMultipartUpload)) to drop its parts.
+    /// A `409` ([`Error::is_conditional_request_conflict`]) means the whole
+    /// upload is started again, from `CreateMultipartUpload`. AWS honours the
+    /// condition only on a signed request.
+    ///
+    /// The refusal can also come in a `200` whose body is an `<Error>`: tell it
+    /// with the predicates, not by the status. A completion sent again after
+    /// its answer was lost can be refused with `412`, or answered
+    /// `NoSuchUpload`, when the object at the key is this upload's own: read
+    /// the object to tell. `NoSuchUpload` is also
+    /// [`Error::is_not_found`]; tell it from a missing key or bucket by
+    /// [`Error::code`].
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_CompleteMultipartUpload.html>
+    /// <https://developers.cloudflare.com/r2/api/s3/conditional-operations/>
+    #[must_use]
+    pub const fn if_none_match(mut self) -> Self {
+        self.if_none_match = true;
+        self
     }
 
     /// The additional checksum of the whole object, if one was requested: the checksum
@@ -213,7 +240,9 @@ impl Action for CompleteMultipartUpload<'_> {
     }
 
     fn headers(&self) -> Option<BTreeMap<&str, &str>> {
-        None
+        // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html>
+        self.if_none_match
+            .then(|| BTreeMap::from([("if-none-match", "*")]))
     }
 
     // URL query_pairs
@@ -273,6 +302,69 @@ mod tests {
         let parts: BTreeMap<u16, Part> = BTreeMap::new();
         let action = CompleteMultipartUpload::new("key", "uid", parts, None);
         assert_eq!(None, action.headers());
+    }
+
+    /// `If-None-Match: *` is sent, and signed, only when asked for.
+    #[test]
+    fn test_headers_if_none_match() {
+        let s3 = S3::new(
+            &Credentials::new("test", &SecretString::new("test".into())),
+            &Region::custom("test", "http://127.0.0.1:1"),
+            Some("bucket".into()),
+            false,
+        );
+        let action = CompleteMultipartUpload::new("key", "uid", BTreeMap::new(), None);
+        let (_, headers) = action
+            .clone()
+            .if_none_match()
+            .sign(&s3, tools::sha256_digest("").as_ref(), None, None)
+            .unwrap();
+        assert_eq!(headers.get("if-none-match").map(String::as_str), Some("*"));
+        assert!(headers["authorization"].contains("if-none-match"));
+
+        let (_, headers) = action
+            .sign(&s3, tools::sha256_digest("").as_ref(), None, None)
+            .unwrap();
+        assert!(!headers.contains_key("if-none-match"));
+    }
+
+    /// A completion refused for an object at the key is a precondition
+    /// failure.
+    #[tokio::test]
+    async fn test_conditional_completion_refused() {
+        let mut server = mockito::Server::new_async().await;
+        let s3 = S3::new(
+            &Credentials::new("test", &SecretString::new("test".into())),
+            &Region::custom("test", server.url()),
+            Some("bucket".into()),
+            false,
+        );
+        let refused = server
+            .mock("POST", "/bucket/key")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "uploadId".into(),
+                "uid".into(),
+            ))
+            .match_header("if-none-match", "*")
+            .with_status(412)
+            .with_body("<Error><Code>PreconditionFailed</Code></Error>")
+            .create_async()
+            .await;
+        let parts = BTreeMap::from([(
+            1,
+            Part {
+                etag: "\"e\"".to_string(),
+                number: 1,
+                checksum: None,
+            },
+        )]);
+        let error = CompleteMultipartUpload::new("key", "uid", parts, None)
+            .if_none_match()
+            .request(&s3)
+            .await
+            .unwrap_err();
+        refused.assert_async().await;
+        assert!(error.is_precondition_failed(), "{error}");
     }
 
     #[test]
