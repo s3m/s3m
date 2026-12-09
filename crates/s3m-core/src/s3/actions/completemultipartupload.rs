@@ -209,16 +209,14 @@ impl<'a> CompleteMultipartUpload<'a> {
             // S3 can answer 200 OK and still fail the upload, with an <Error> document
             // in the body (the response is only sent once processing finished).
             // Only an <Error> document: another document with a <Code> is not one.
+            // It is within the error budget: the whole answer was read with it.
             if from_xml_root::<ErrorResponse>(&body, "Error").is_ok() {
-                // An error document has the error budget, wherever it comes.
-                let body = if body.len() > body::ERROR_LIMIT {
-                    Err(body::BodyError::TooLong {
-                        limit: body::ERROR_LIMIT,
-                    })
-                } else {
-                    Ok(body)
-                };
-                return Err(api_error(status, &headers, body, endpoint_authority(url)));
+                return Err(api_error(
+                    status,
+                    &headers,
+                    Ok(body),
+                    endpoint_authority(url),
+                ));
             }
 
             let mut rs: CompleteMultipartUploadResult =
