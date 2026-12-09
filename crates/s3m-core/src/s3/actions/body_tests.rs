@@ -19,8 +19,14 @@ fn answer_once(head: String, body: Vec<u8>) -> Result<String> {
     Ok(format!("http://{addr}/"))
 }
 
+/// A GET that stays on loopback, whatever proxy the environment names.
 async fn get(url: &str) -> Result<reqwest::Response> {
-    Ok(reqwest::Client::new().get(url).send().await?)
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .build()?
+        .get(url)
+        .send()
+        .await?)
 }
 
 /// A chunked body of `len` bytes.
@@ -92,6 +98,7 @@ fn loopback_s3(endpoint: String) -> crate::s3::S3 {
         Some("bucket".into()),
         false,
     )
+    .without_proxy()
 }
 
 /// A listing that declares a body longer than the limit for XML answers is
@@ -146,4 +153,105 @@ async fn a_read_error_names_its_url() -> Result<()> {
         Err(BodyError::Read(err)) if err.url().is_some_and(|at| at.as_str() == url) => Ok(()),
         other => bail!("expected a read error that names {url}, got {other:?}"),
     }
+}
+
+/// An ACL is read up to its limit; a longer one, declared or sent, is refused,
+/// the declared one before anything is read.
+#[tokio::test]
+async fn an_acl_is_read_up_to_its_limit() -> Result<()> {
+    use crate::s3::actions::GetObjectAcl;
+
+    let acl = "<AccessControlPolicy/>";
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        acl.len()
+    );
+    let url = answer_once(head, acl.as_bytes().to_vec())?;
+    let s3 = loopback_s3(url.trim_end_matches('/').to_string());
+    ensure!(GetObjectAcl::new("key").request_text(&s3).await? == acl);
+
+    // Declared longer than the limit, and nothing sent: refused at once, not
+    // after the idle interval.
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        super::ACL_LIMIT + 1
+    );
+    let url = answer_once(head, Vec::new())?;
+    let s3 = loopback_s3(url.trim_end_matches('/').to_string());
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        GetObjectAcl::new("key").request_text(&s3),
+    )
+    .await
+    {
+        Ok(Err(crate::s3::Error::Other(message))) if message.contains("longer than") => {}
+        other => bail!("expected the ACL to be refused at once, got {other:?}"),
+    }
+
+    let (head, body) = chunked(super::ACL_LIMIT + 1);
+    let url = answer_once(head, body)?;
+    let s3 = loopback_s3(url.trim_end_matches('/').to_string());
+    match GetObjectAcl::new("key").request_text(&s3).await {
+        Err(crate::s3::Error::Other(message)) if message.contains("longer than") => Ok(()),
+        other => bail!("expected a long ACL to be refused, got {other:?}"),
+    }
+}
+
+/// An error document in a 200 completion has the error budget: one longer than
+/// it keeps its status and code-less note, and its text is not kept.
+#[tokio::test]
+async fn an_embedded_error_longer_than_its_limit_is_not_kept() -> Result<()> {
+    use crate::s3::actions::{CompleteMultipartUpload, Part};
+    use std::collections::BTreeMap;
+
+    let message = "x".repeat(super::ERROR_LIMIT);
+    let body = format!("<Error><Code>InternalError</Code><Message>{message}</Message></Error>");
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let url = answer_once(head, body.into_bytes())?;
+    let s3 = loopback_s3(url.trim_end_matches('/').to_string());
+    let parts = BTreeMap::from([(
+        1,
+        Part {
+            etag: "\"e\"".to_string(),
+            number: 1,
+            checksum: None,
+        },
+    )]);
+    match CompleteMultipartUpload::new("key", "uid", parts, None)
+        .request(&s3)
+        .await
+    {
+        Err(crate::s3::Error::Api(api))
+            if api.status == 200
+                && api.details.len() < 4096
+                && api.details.contains("not read") =>
+        {
+            Ok(())
+        }
+        other => bail!("expected the long error document to be left out, got {other:?}"),
+    }
+}
+
+/// A bucket list has its own limit, above the one of other XML answers:
+/// `RustFS` answers every bucket at once.
+#[tokio::test]
+async fn a_bucket_list_over_the_xml_limit_is_read() -> Result<()> {
+    use crate::s3::actions::ListBuckets;
+
+    let padding = " ".repeat(super::XML_LIMIT);
+    let body = format!(
+        "<ListAllMyBucketsResult><Buckets><Bucket><Name>b</Name><CreationDate>2026-12-09T00:00:00.000Z</CreationDate></Bucket></Buckets>{padding}</ListAllMyBucketsResult>"
+    );
+    let head = format!(
+        "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    let url = answer_once(head, body.into_bytes())?;
+    let s3 = loopback_s3(url.trim_end_matches('/').to_string());
+    let buckets = ListBuckets::new(None).request(&s3).await?;
+    ensure!(buckets.buckets.bucket.len() == 1);
+    Ok(())
 }

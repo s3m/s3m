@@ -1,6 +1,6 @@
 use crate::s3::error::Result;
 use crate::{
-    s3::actions::{Action, response_error},
+    s3::actions::{Action, body, response_error},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
@@ -17,6 +17,21 @@ impl<'a> GetObjectAcl<'a> {
         Self { key }
     }
 
+    /// The ACL as text, read up to 1 MiB (an ACL has at most 100 grants): a
+    /// longer answer, declared or sent, is refused.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` if the request fails, the server refuses it, or the
+    /// answer is longer than 1 MiB.
+    pub async fn request_text(self, s3: &S3) -> Result<String> {
+        let response = self.request(s3).await?;
+        Ok(body::text_within(response, body::ACL_LIMIT).await?)
+    }
+
+    /// The answer as it comes; its body is not read. See
+    /// [`GetObjectAcl::request_text`] for the ACL read with a bound.
+    ///
     /// # Errors
     ///
     /// Will return `Err` if can not make the request

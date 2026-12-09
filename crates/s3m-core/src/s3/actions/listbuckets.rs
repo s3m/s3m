@@ -43,7 +43,7 @@ impl ListBuckets {
         .await?;
         if response.status().is_success() {
             let buckets: ListAllMyBucketsResult =
-                from_str(&body::text_within(response, body::XML_LIMIT).await?)?;
+                from_str(&body::text_within(response, body::BUCKETS_LIMIT).await?)?;
             Ok(buckets)
         } else {
             Err(response_error(response).await)

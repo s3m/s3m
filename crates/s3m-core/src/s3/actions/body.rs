@@ -5,10 +5,17 @@
 use crate::s3::error::Error;
 use reqwest::Response;
 
-/// The most bytes of a successful XML answer that are read. The largest
-/// legitimate one, a page of 1,000 entries with 1,024-byte keys escaped in
-/// XML, is about 8 MiB.
+/// The most bytes of a successful XML answer that are read. A page of 1,000
+/// entries with 1,024-byte keys escaped in XML is about 8 MiB.
 pub(crate) const XML_LIMIT: usize = 32 << 20;
+
+/// The most bytes of a bucket list that are read. AWS pages it (10,000 buckets,
+/// about 2 MiB), but `RustFS` answers every bucket at once, whatever
+/// `max-buckets` asks: this is over a million buckets.
+pub(crate) const BUCKETS_LIMIT: usize = 256 << 20;
+
+/// The most bytes of an ACL that are read: one has at most 100 grants.
+pub(crate) const ACL_LIMIT: usize = 1 << 20;
 
 /// The most bytes of an error document that are read: one is a few KiB.
 pub(crate) const ERROR_LIMIT: usize = 1 << 20;
@@ -35,8 +42,9 @@ impl From<BodyError> for Error {
 
 /// Read the body of `response` as text, refusing one longer than `limit`
 /// bytes: before reading when its `Content-Length` says so, otherwise once
-/// the bytes read pass it. Text that is not UTF-8 is read lossily, as
-/// `Response::text` does.
+/// the bytes read pass it. S3 answers in UTF-8: text that is not is read
+/// lossily, as `Response::text` does without reqwest's `charset` feature (the
+/// `charset` of a `Content-Type` is not followed).
 pub(crate) async fn text_within(mut response: Response, limit: usize) -> Result<String, BodyError> {
     let declared = response.content_length();
     if declared.is_some_and(|len| usize::try_from(len).map_or(true, |len| len > limit)) {
