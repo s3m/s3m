@@ -102,6 +102,13 @@ pub struct ListBucketResult {
     pub is_truncated: bool,
     #[serde(rename = "NextContinuationToken", default)]
     pub next_continuation_token: Option<String>,
+    #[serde(rename = "KeyCount", default)]
+    /// How many keys the page says it returns (`Contents` and `CommonPrefixes`
+    /// together), or `None` when the server leaves it out. `contents` is empty
+    /// both on an empty page and on one whose entries were not read: a caller
+    /// that acts on absence checks this count against what it got.
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html>
+    pub key_count: Option<u64>,
     #[serde(rename = "Contents", default)]
     /// Metadata about each object returned.
     pub contents: Vec<Object>,
@@ -578,6 +585,32 @@ NextContinuationToken: null
         let parsed: ListBucketResult = quick_xml::de::from_str(xml).unwrap();
         assert_eq!(parsed.prefix, "");
         assert!(parsed.contents.is_empty());
+        assert_eq!(parsed.key_count, Some(0));
+    }
+
+    // <https://github.com/s3m/s3m/issues/105>: a page gives its KeyCount, so a
+    // caller can tell an empty page from one whose entries were not read.
+    #[test]
+    fn test_list_bucket_result_key_count() {
+        let page = |inner: &str| {
+            quick_xml::de::from_str::<ListBucketResult>(&format!(
+                "<ListBucketResult><Name>b</Name><IsTruncated>false</IsTruncated>{inner}</ListBucketResult>"
+            ))
+            .unwrap()
+        };
+        let both = page(
+            "<KeyCount>2</KeyCount><Contents><Key>a</Key><Size>1</Size><LastModified>2026-12-09T00:00:00.000Z</LastModified></Contents><CommonPrefixes><Prefix>d/</Prefix></CommonPrefixes>",
+        );
+        assert_eq!(both.key_count, Some(2));
+        assert_eq!(both.contents.len(), 1);
+        assert_eq!(both.common_prefixes.map(|prefixes| prefixes.len()), Some(1));
+
+        // Entries the decoder does not know are not read; the count still tells.
+        let unread = page("<KeyCount>1</KeyCount><Entry><Key>a</Key></Entry>");
+        assert_eq!(unread.key_count, Some(1));
+        assert!(unread.contents.is_empty());
+
+        assert_eq!(page("").key_count, None);
     }
 
     #[test]
