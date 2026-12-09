@@ -19,28 +19,36 @@ where
     }
 }
 
-/// One count element, whatever is in it: its text, if it has any.
+/// One element, whatever is in it: its text, if it has any.
 #[derive(Deserialize)]
-struct CountElement {
+struct TextElement {
     #[serde(rename = "$text", default)]
     text: Option<String>,
 }
 
-/// A count, or `None` unless there is exactly one count element and its text
-/// is a number: a malformed count (empty, not a number, with elements inside,
-/// given twice) must not make the whole answer unreadable.
+/// The text of an element given once, or `None` when it is given more than
+/// once: a malformed element read this way (with elements inside, given twice)
+/// must not make the whole answer unreadable.
+fn lenient_text<'de, D>(d: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let mut elements = Vec::<TextElement>::deserialize(d)?;
+    Ok(if elements.len() == 1 {
+        elements.pop().and_then(|one| one.text)
+    } else {
+        None
+    })
+}
+
+/// A count, or `None` unless it is given once and its text is a number: a
+/// malformed count (empty, not a number, with elements inside, given twice)
+/// must not make the whole answer unreadable.
 fn lenient_count<'de, D>(d: D) -> Result<Option<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    let elements = Vec::<CountElement>::deserialize(d)?;
-    Ok(match elements.as_slice() {
-        [one] => one
-            .text
-            .as_deref()
-            .and_then(|text| text.trim().parse().ok()),
-        _ => None,
-    })
+    Ok(lenient_text(d)?.and_then(|text| text.trim().parse().ok()))
 }
 
 /// Owner information for the object
@@ -126,6 +134,19 @@ pub struct ListBucketResult {
     pub is_truncated: bool,
     #[serde(rename = "NextContinuationToken", default)]
     pub next_continuation_token: Option<String>,
+    #[serde(
+        rename = "ContinuationToken",
+        default,
+        deserialize_with = "lenient_text"
+    )]
+    /// The continuation token of the request, as the page echoes it, or `None`
+    /// when it does not (or gives it more than once). A caller that walks the
+    /// pages checks it, to know that a page answers the request it sent.
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html>
+    pub continuation_token: Option<String>,
+    #[serde(rename = "StartAfter", default, deserialize_with = "lenient_text")]
+    /// The `start-after` of the request, as the page echoes it, or `None`.
+    pub start_after: Option<String>,
     #[serde(rename = "KeyCount", default, deserialize_with = "lenient_count")]
     /// How many keys the page says it returns (`Contents` and `CommonPrefixes`
     /// together), or `None` when the server leaves it out or it is not a
@@ -653,6 +674,39 @@ NextContinuationToken: null
             assert_eq!(read.contents.len(), 1, "{malformed}");
         }
         assert_eq!(page("<KeyCount> 3 </KeyCount>").key_count, Some(3));
+    }
+
+    // <https://github.com/s3m/s3m/issues/108>: a page echoes the cursor of its
+    // request, so a caller can tell that it answers that request.
+    #[test]
+    fn test_list_bucket_result_echoes_its_cursor() {
+        let page = |inner: &str| {
+            quick_xml::de::from_str::<ListBucketResult>(&format!(
+                "<ListBucketResult><Name>b</Name><IsTruncated>false</IsTruncated>{inner}<Contents><Key>a</Key><Size>1</Size><LastModified>2026-12-09T00:00:00.000Z</LastModified></Contents></ListBucketResult>"
+            ))
+            .unwrap()
+        };
+        let echoed =
+            page("<ContinuationToken>tok/1+=</ContinuationToken><StartAfter>heads/1</StartAfter>");
+        assert_eq!(echoed.continuation_token.as_deref(), Some("tok/1+="));
+        assert_eq!(echoed.start_after.as_deref(), Some("heads/1"));
+        assert_eq!(echoed.contents.len(), 1);
+
+        let none = page("");
+        assert_eq!(none.continuation_token, None);
+        assert_eq!(none.start_after, None);
+
+        // A malformed echo is no echo, and the page is still read.
+        for malformed in [
+            "<ContinuationToken><x>1</x></ContinuationToken>",
+            "<ContinuationToken>a</ContinuationToken><ContinuationToken>b</ContinuationToken>",
+            "<StartAfter>a</StartAfter><StartAfter>b</StartAfter>",
+        ] {
+            let read = page(malformed);
+            assert_eq!(read.continuation_token, None, "{malformed}");
+            assert_eq!(read.start_after, None, "{malformed}");
+            assert_eq!(read.contents.len(), 1, "{malformed}");
+        }
     }
 
     #[test]
