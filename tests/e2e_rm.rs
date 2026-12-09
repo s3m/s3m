@@ -56,6 +56,28 @@ async fn test_e2e_delete_object() {
     assert_eq!(listed_keys(&rustfs, &bucket.name), vec!["keep.txt"]);
 }
 
+/// `dir/./file` and `dir/../file` are refused, and `dir/file`, which the
+/// URL would have made of them, is still there (#113).
+#[tokio::test]
+async fn test_e2e_rm_never_deletes_the_key_a_dot_segment_would_name() {
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "dots").await;
+
+    let file = payload_file(b"kept");
+    let path = file.path().to_str().expect("Invalid path");
+    upload_keys(&rustfs, &bucket.name, path, &["dir/file"]);
+
+    for key in ["dir/./file", "dir/../file"] {
+        let out = run_s3m_with_rustfs(&rustfs, &["rm", &format!("s3/{}/{key}", bucket.name)]);
+        assert_eq!(out.status.code(), Some(1), "{key}: {out:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("cannot be sent as it is"),
+            "{key}: {out:?}"
+        );
+    }
+    assert_eq!(listed_keys(&rustfs, &bucket.name), vec!["dir/file"]);
+}
+
 fn listed_keys(rustfs: &RustFSContext, bucket: &str) -> Vec<String> {
     let out = run_s3m_with_rustfs(rustfs, &["ls", &format!("s3/{bucket}")]);
     assert!(out.status.success(), "ls should succeed");
@@ -503,6 +525,35 @@ fn test_rm_rejects_invalid_targets_and_mode_combinations_without_requests() {
         assert_eq!(out.status.code(), Some(*code), "{args:?}: {stderr}");
         assert!(stderr.contains(message), "{args:?}: {stderr}");
         assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
+    }
+    for mock in none {
+        mock.assert();
+    }
+}
+
+/// A key that the URL would rewrite (a `.` or `..` segment, a tab, a line
+/// break) is refused before any request, never sent as another key: `rm`
+/// would delete `dir/file` for `dir/./file` (#113).
+#[test]
+fn test_rm_a_key_that_cannot_be_sent_as_it_is_sends_nothing() {
+    let mut server = Server::new();
+    let none = forbid_requests(&mut server);
+    for key in ["dir/./file", "dir/../file", "dir/a\tb", "dir/a\nb"] {
+        let target = format!("s3/bucket/{key}");
+        for args in [
+            vec!["rm", target.as_str()],
+            vec!["rm", target.as_str(), "--version-id", "v1"],
+            vec!["share", target.as_str()],
+        ] {
+            let out = run_against(&server, &args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {stderr}");
+            assert!(
+                stderr.contains("cannot be sent as it is"),
+                "{args:?}: {stderr}"
+            );
+            assert!(out.stdout.is_empty(), "{args:?}: {:?}", out.stdout);
+        }
     }
     for mock in none {
         mock.assert();

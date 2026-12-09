@@ -151,13 +151,7 @@ impl<'a> Signature<'a> {
 
         let mut url = self.auth.endpoint()?;
 
-        let clean_path = key.split('/').collect::<Vec<&str>>();
-
-        for p in clean_path {
-            url.path_segments_mut()
-                .map_err(|e| Error::Other(format!("cannot be base: {e:#?}")))?
-                .push(p);
-        }
+        crate::s3::actions::push_segments(&mut url, key.split('/'))?;
 
         let scope = format!(
             "{}/{}/{}/aws4_request",

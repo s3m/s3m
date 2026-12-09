@@ -155,11 +155,7 @@ pub trait Action {
 
         // mainly for PUT when uploading an object
         if let Some(path) = self.path() {
-            for p in path {
-                url.path_segments_mut()
-                    .map_err(|e| Error::Other(format!("cannot be base: {e:#?}")))?
-                    .push(p);
-            }
+            push_segments(&mut url, path)?;
         }
 
         // GET - query pairs
@@ -257,6 +253,37 @@ pub(crate) fn upload_response_headers(headers: &HeaderMap) -> BTreeMap<&'static 
         }
     }
     report
+}
+
+/// Append `segments` to the path of `url`, each one as it is. The URL
+/// parser takes a `.` or `..` segment as a move in the path and drops tabs
+/// and line breaks, so such a segment of a key would be sent, and signed, as
+/// another key (`dir/./file` as `dir/file`): it is refused instead, before
+/// any request.
+///
+/// # Errors
+/// Returns [`Error::Other`] when a segment cannot be sent as it is, or the
+/// URL cannot have a path.
+pub(crate) fn push_segments<'s>(
+    url: &mut Url,
+    segments: impl IntoIterator<Item = &'s str>,
+) -> Result<()> {
+    for segment in segments {
+        url.path_segments_mut()
+            .map_err(|e| Error::Other(format!("cannot be base: {e:#?}")))?
+            .push(segment);
+        let sent = url
+            .path_segments()
+            .and_then(Iterator::last)
+            .map(|last| percent_encoding::percent_decode_str(last).decode_utf8_lossy());
+        if sent.as_deref() != Some(segment) {
+            return Err(Error::Other(format!(
+                "a key with the path segment {segment:?} cannot be sent as it is: \
+                 `.` and `..` segments, tabs and line breaks would name another key"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The `ETag` of a response: the one value of its `ETag` fields, if any.
@@ -484,6 +511,48 @@ mod etag_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A key is sent as it is, or not at all: never as another key (#113).
+    #[test]
+    fn a_key_is_sent_as_it_is_or_refused() {
+        let path = |key: &str| {
+            let mut url = Url::parse("http://h:9000/bucket").map_err(|e| e.to_string())?;
+            push_segments(&mut url, key.split('/'))
+                .map(|()| url.path().to_string())
+                .map_err(|e| e.to_string())
+        };
+        for (key, sent) in [
+            ("dir/file", "/bucket/dir/file"),
+            ("dir//file", "/bucket/dir//file"),
+            ("dir/", "/bucket/dir/"),
+            (".x/x./.../. ", "/bucket/.x/x./.../.%20"),
+            ("%2e/%2E%2E", "/bucket/%252e/%252E%252E"),
+            ("a\\b/ x /\u{0}/\u{7f}", "/bucket/a%5Cb/%20x%20/%00/%7F"),
+            ("é/a?b#c/a;b/+", "/bucket/%C3%A9/a%3Fb%23c/a;b/+"),
+        ] {
+            assert_eq!(path(key).as_deref(), Ok(sent), "{key:?}");
+        }
+        for key in [
+            "dir/./file",
+            "dir/../file",
+            "../other",
+            ".",
+            "..",
+            "dir/.",
+            "a\tb",
+            "a\nb",
+            "a\rb",
+            "\t",
+        ] {
+            let answer = path(key);
+            assert!(
+                answer
+                    .as_ref()
+                    .is_err_and(|err| err.contains("cannot be sent as it is")),
+                "{key:?}: {answer:?}"
+            );
+        }
+    }
 
     async fn reject_read_redirect(method: &str, path: &str) -> anyhow::Result<()> {
         let mut server = mockito::Server::new_async().await;
