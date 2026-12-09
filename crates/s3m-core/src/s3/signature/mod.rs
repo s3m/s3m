@@ -413,6 +413,60 @@ mod tests {
         assert!(path("//file").is_err());
     }
 
+    /// A request and a link are signed for the host they are sent to, the
+    /// same whatever the spelling of the endpoint (#114): a trailing slash or
+    /// a path is not part of it.
+    #[test]
+    fn the_signed_host_is_the_one_sent_whatever_the_endpoint_spelling() {
+        let credentials = Credentials::new("AKIA", &SecretString::new("secret".into()));
+        let at = |endpoint: &str| {
+            let region = Region::Custom {
+                name: "us-east-1".to_string(),
+                endpoint: endpoint.to_string(),
+            };
+            S3::new(&credentials, &region, Some("b".into()), false)
+        };
+        let when: Timestamp = "2026-12-01T00:00:00Z".parse().unwrap();
+        let mut links = Vec::new();
+        for endpoint in [
+            "http://h:9000",
+            "http://h:9000/",
+            "http://h:9000//",
+            "http://h:9000/p/",
+        ] {
+            let s3 = at(endpoint);
+            let url = s3.endpoint().unwrap();
+            let mut sign = Signature::new(&s3, "s3", Method::GET).unwrap();
+            sign.datetime = when;
+            let headers = sign
+                .sign(
+                    &url,
+                    crate::s3::tools::sha256_digest("").as_ref(),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+            assert_eq!(
+                headers.get("host").map(String::as_str),
+                Some("h:9000"),
+                "{endpoint}"
+            );
+
+            let mut sign = Signature::new(&s3, "s3", Method::GET).unwrap();
+            sign.datetime = when;
+            let link = sign.presigned_url("k", 60).unwrap();
+            let signature = link.split("X-Amz-Signature=").nth(1).unwrap().to_string();
+            links.push((link.split('?').next().unwrap().to_string(), signature));
+        }
+        // The same path, the same host: the same signature.
+        let [plain, slash, slashes, _] = links.as_slice() else {
+            panic!("four links");
+        };
+        assert_eq!(plain, slash);
+        assert_eq!(plain, slashes);
+    }
+
     #[test]
     fn test_signature_key() {
         let rs = write_hex_bytes(

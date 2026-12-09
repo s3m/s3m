@@ -45,7 +45,9 @@ impl Region {
         }
     }
 
-    /// Get the host (without scheme) for use in Host header
+    /// The endpoint without its scheme, as it is written (a trailing slash
+    /// or a path stays). Requests are not signed with it: they sign the
+    /// authority of their URL, what is sent as `Host`.
     #[must_use]
     pub fn host(&self) -> String {
         match self {
