@@ -2,7 +2,9 @@
 # One crypto library (#110): what s3m builds, for every target it is
 # developed or released for, takes its digests, HMACs and TLS from aws-lc-rs,
 # and has no ring in it. A cargo failure is a failure: only a resolved tree
-# without a ring package passes.
+# without a ring package passes. A build dependency is chosen by the host
+# that builds, not by the target, so every platform is also checked at once
+# (`--target all`): a Windows release builds on Windows.
 set -euo pipefail
 
 targets=(
@@ -15,7 +17,7 @@ targets=(
   x86_64-pc-windows-msvc
 )
 
-for target in "${targets[@]}"; do
+for target in "${targets[@]}" all; do
   packages=$(cargo tree --locked --workspace --all-features -e no-dev \
     --prefix none --format '{p}' --target "$target")
   if grep -q '^ring v' <<<"$packages"; then
