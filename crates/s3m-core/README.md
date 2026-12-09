@@ -190,7 +190,7 @@ with a pattern that names every field (E0027; end the pattern with `..`):
 - `ListMultipartUploads` gained `prefix`, `key_marker` and `upload_id_marker`.
 - `ListAllMyBucketsResult` gained `continuation_token`.
 - `ListBucketResult` gained `key_count`, `continuation_token` and `start_after`
-  (each a `responses::Element`: absent, a value, or malformed).
+  (each a `responses::Element`: absent, a value, blank, or malformed).
 
 Every `new(max)` constructor keeps its signature, and the max-* fields remain
 per-request page limits. Each action still sends exactly one request, so

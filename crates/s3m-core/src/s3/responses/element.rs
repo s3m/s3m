@@ -5,24 +5,26 @@
 use serde::{Deserialize, Deserializer};
 
 /// An element of an answer, as it came: absent, given once as text that reads
-/// as a `T`, or malformed. A caller that acts on what the answer says (a page
-/// that proves absence, a cursor that binds a page to its request) treats a
-/// malformed element as it treats a wrong one; a caller that only shows the
-/// answer reads [`Element::value`].
+/// as a `T`, given once with no text that can be told, or malformed. A caller
+/// that acts on what the answer says (a page that proves absence, a cursor
+/// that binds a page to its request) treats a malformed element as it treats a
+/// wrong one; a caller that only shows the answer reads [`Element::value`].
 ///
 /// It is read from S3's XML, where an element can be given more than once: in
-/// another format, the field is a list of elements, not a scalar. Text of
-/// blanks alone reads as empty (the XML reader drops it), so a value of blanks
-/// alone cannot be told from an empty one: a caller that compares it with
-/// what it sent finds them different, never the same by mistake.
+/// another format, the field is a list of elements, not a scalar.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum Element<T> {
     /// Not in the answer.
     #[default]
     Absent,
     /// Given once, with text alone in it (no element inside), that reads as a
-    /// `T`. An empty element is the empty text.
+    /// `T`.
     Value(T),
+    /// Given once, empty or with XML blanks alone in it (spaces, tabs, line
+    /// ends). The XML reader drops text of blanks alone, so which it was cannot
+    /// be told: it is no value, and a caller that sent an empty or blank value
+    /// cannot tell from it that it was echoed as sent.
+    Blank,
     /// Given more than once, with an element inside, or with text that does not
     /// read as a `T`.
     Malformed,
@@ -34,7 +36,7 @@ impl<T> Element<T> {
     pub const fn value(&self) -> Option<&T> {
         match self {
             Self::Value(value) => Some(value),
-            Self::Absent | Self::Malformed => None,
+            Self::Absent | Self::Blank | Self::Malformed => None,
         }
     }
 
@@ -42,6 +44,12 @@ impl<T> Element<T> {
     #[must_use]
     pub const fn is_absent(&self) -> bool {
         matches!(self, Self::Absent)
+    }
+
+    /// Whether the element was given once, empty or with blanks alone.
+    #[must_use]
+    pub const fn is_blank(&self) -> bool {
+        matches!(self, Self::Blank)
     }
 
     /// Whether the element was given more than once, had an element inside, or
@@ -68,20 +76,21 @@ struct Nodes {
     nodes: Vec<Node>,
 }
 
-/// The text of the elements of one name: `Some` when there is exactly one, and
-/// it has text alone in it (or nothing); `None` for anything else.
-fn text_of<'de, D>(d: D) -> Result<Option<String>, D::Error>
+/// The elements of one name: `Value` of the text when there is exactly one
+/// and it has text alone in it, `Blank` when that one has nothing the reader
+/// kept, `Malformed` for anything else.
+fn text_of<'de, D>(d: D) -> Result<Element<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
     let elements = Vec::<Nodes>::deserialize(d)?;
     let [one] = elements.as_slice() else {
-        return Ok(None);
+        return Ok(Element::Malformed);
     };
     Ok(match one.nodes.as_slice() {
-        [] => Some(String::new()),
-        [Node::Text(text)] => Some(text.clone()),
-        _ => None,
+        [] => Element::Blank,
+        [Node::Text(text)] => Element::Value(text.clone()),
+        _ => Element::Malformed,
     })
 }
 
@@ -90,17 +99,23 @@ pub(crate) fn text<'de, D>(d: D) -> Result<Element<String>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(text_of(d)?.map_or(Element::Malformed, Element::Value))
+    text_of(d)
 }
 
-/// A count: a decimal number, blanks around it allowed.
+/// A count: a decimal number, blanks around it allowed. An empty count is
+/// malformed.
 pub(crate) fn count<'de, D>(d: D) -> Result<Element<u64>, D::Error>
 where
     D: Deserializer<'de>,
 {
-    Ok(text_of(d)?
-        .and_then(|text| text.trim().parse().ok())
-        .map_or(Element::Malformed, Element::Value))
+    Ok(match text_of(d)? {
+        Element::Value(text) => text
+            .trim()
+            .parse()
+            .map_or(Element::Malformed, Element::Value),
+        Element::Absent => Element::Absent,
+        Element::Blank | Element::Malformed => Element::Malformed,
+    })
 }
 
 #[cfg(test)]
@@ -133,10 +148,30 @@ mod tests {
             doc("<T><![CDATA[c]]></T>").text.value().map(String::as_str),
             Some("c")
         );
-        assert_eq!(doc("<T/>").text, Element::Value(String::new()));
-        assert_eq!(doc("<T></T>").text, Element::Value(String::new()));
-        // Blanks alone are dropped by the reader: empty.
-        assert_eq!(doc("<T>  </T>").text, Element::Value(String::new()));
+        assert_eq!(
+            doc("<T>\u{a0}</T>").text,
+            Element::Value("\u{a0}".to_string())
+        );
+    }
+
+    /// The reader drops text of XML blanks alone: an empty element and one of
+    /// blanks are both `Blank`, never a value that could compare equal to
+    /// either.
+    #[test]
+    fn an_element_with_nothing_that_can_be_told_is_blank() {
+        for inner in [
+            "<T/>",
+            "<T></T>",
+            "<T>  </T>",
+            "<T>\n\t</T>",
+            "<T>&#x20;&#x20;</T>",
+            "<T><![CDATA[  ]]></T>",
+        ] {
+            let read = doc(inner);
+            assert!(read.text.is_blank(), "{inner}");
+            assert_eq!(read.text.value(), None, "{inner}");
+            assert_eq!(read.other.as_deref(), Some("z"), "{inner}");
+        }
     }
 
     #[test]
