@@ -30,6 +30,11 @@ pub const DB_RETIRED: &str = "retired uploads";
 /// (#115).
 pub const DB_RECEIPTS: &str = "receipts";
 
+/// In a pre-v2 state, the route (`S3::upload_host`) of the client this release took
+/// it up for, by state key: the key does not tell routes whose fields run together
+/// apart, and the metadata names whichever client wrote it last (#127).
+pub const DB_ROUTES: &str = "routes";
+
 /// How long to wait for the state lock before reporting it as held: sled can keep
 /// the lock for a moment after a handle to the same state is dropped in this
 /// process (a background flush still owns the file). A lock held by another s3m
@@ -246,6 +251,7 @@ impl Db {
                         old_dir.display(),
                         legacy::SHARED
                     );
+                    legacy::claim_route(&storage, &old_key, s3)?;
                     return Ok(Self {
                         storage,
                         key: old_key,
@@ -257,14 +263,17 @@ impl Db {
             // One this release completed, stored a single PUT in, or retired an upload
             // of, for the client its metadata names, is taken up again: its `ETag` is
             // this release's own receipt, and a retired upload in it is asked about
-            // again (#115, #117). So is one where an earlier release stored the object
-            // beside an upload that may still be open, which is aborted (#119).
+            // again (#115, #117), as long as it was taken up for this route (#127).
+            // So is one where an earlier release stored the object beside an upload
+            // that may still be open, which is aborted (#119).
             if legacy::started_by(metadata.as_ref(), &old_key, s3)
-                && (legacy::receipt_is_its_own(&storage, &old_key)?
-                    || legacy::has_retired(&storage, &old_key)?
+                && ((legacy::route_is_of(&storage, &old_key, s3)?
+                    && (legacy::receipt_is_its_own(&storage, &old_key)?
+                        || legacy::has_retired(&storage, &old_key)?))
                     || (legacy::is_complete(&storage, &old_key)?
                         && legacy::may_be_open(&storage, &old_key)?))
             {
+                legacy::claim_route(&storage, &old_key, s3)?;
                 return Ok(Self {
                     storage,
                     key: old_key,
@@ -346,6 +355,23 @@ impl Db {
     #[must_use]
     pub fn is_own(&self, s3: &S3) -> bool {
         crate::stream::upload_multipart::started_here(s3, self)
+    }
+
+    /// Whether what this release recorded here is of the route of `s3`: in a v2 state,
+    /// its key says so ([`Db::is_own`]); in a pre-v2 state, the route it was first
+    /// taken up for ([`DB_ROUTES`]) does, which another route with the same key cannot
+    /// replace (#127). Only then are its retired uploads asked about.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be read.
+    pub fn recorded_for(&self, s3: &S3) -> Result<bool> {
+        if !self.is_own(s3) {
+            return Ok(false);
+        }
+        if !self.pre_v2() {
+            return Ok(true);
+        }
+        Ok(legacy::route_is_of(&self.storage, &self.key, s3)?)
     }
 
     /// The directory holding this upload's database and metadata.

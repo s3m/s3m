@@ -184,6 +184,28 @@ pub(crate) fn holds_nothing(db: &sled::Db) -> sled::Result<bool> {
     Ok(true)
 }
 
+/// Record that this release took the pre-v2 state of `key` up for the route of `s3`,
+/// unless a route is on record already ([`DB_ROUTES`](super::db::DB_ROUTES)).
+pub(crate) fn claim_route(db: &sled::Db, key: &str, s3: &crate::s3::S3) -> Result<()> {
+    let routes = db.open_tree(super::db::DB_ROUTES)?;
+    // Another route on record keeps it: `route_is_of` says so.
+    let _claimed =
+        routes.compare_and_swap(key, None::<&[u8]>, Some(s3.upload_host().as_bytes()))?;
+    routes.flush()?;
+    Ok(())
+}
+
+/// Whether this release took the pre-v2 state of `key` up for the route of `s3`: only
+/// then are its receipt and its retired uploads this client's (#127).
+pub(crate) fn route_is_of(db: &sled::Db, key: &str, s3: &crate::s3::S3) -> sled::Result<bool> {
+    let Some(routes) = existing_tree(db, super::db::DB_ROUTES)? else {
+        return Ok(false);
+    };
+    Ok(routes.get(key)?.is_some_and(|route| {
+        std::str::from_utf8(&route).is_ok_and(|route| s3.matches_upload_host(route))
+    }))
+}
+
 /// Whether the tree `name` of `db` has anything, looked at without making it.
 pub(crate) fn tree_has_any(db: &sled::Db, name: &str) -> sled::Result<bool> {
     Ok(existing_tree(db, name)?.is_some_and(|tree| !tree.is_empty()))

@@ -585,3 +585,65 @@ fn an_etag_copied_from_a_pre_v2_state_is_forgotten() {
         }
     }
 }
+
+/// A pre-v2 state taken up for another route (one whose fields run together into the
+/// same key, after 0.24.0 relabelled the metadata for it) is not taken up for its
+/// receipt, and its retired upload is not asked about: they are of that route (#127).
+/// One taken up for this route is, and its route stays the first one on record.
+#[test]
+fn a_pre_v2_state_is_taken_up_again_only_for_the_route_it_was_taken_up_for() {
+    for (retired, ours) in [(false, true), (true, true), (false, false), (true, false)] {
+        let f = Fixture::new();
+        f.multipart("key", 2, false, false);
+        wait_for_state_lock(&f.dir());
+        let key = f.key("key", 2);
+        {
+            let own = f.put("key", 2).unwrap();
+            assert_eq!(own.path(), f.dir());
+            if retired {
+                own.retire_upload().unwrap();
+            } else {
+                own.save_completion("uid-2", "\"stored\"").unwrap();
+            }
+            if !ours {
+                own.db()
+                    .open_tree(crate::stream::db::DB_ROUTES)
+                    .unwrap()
+                    .insert(key.as_bytes(), "v2-another-route")
+                    .unwrap();
+                own.flush().unwrap();
+            }
+        }
+        wait_for_state_lock(&f.dir());
+        let again = f.put("key", 2).unwrap();
+        // A retired one is still taken up, as an upload its metadata names that is
+        // not done: but its retired upload is not asked about.
+        assert_eq!(
+            again.path() == f.dir(),
+            ours || retired,
+            "retired {retired} ours {ours}"
+        );
+        if again.path() == f.dir() {
+            assert_eq!(
+                again.recorded_for(&f.s3).unwrap(),
+                ours,
+                "retired {retired}"
+            );
+        }
+        let path = again.path().to_owned();
+        drop(again);
+        wait_for_state_lock(&path);
+        let storage = open_state(&f.dir()).unwrap();
+        let route = storage
+            .open_tree(crate::stream::db::DB_ROUTES)
+            .unwrap()
+            .get(key.as_bytes())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            route.as_ref() == f.s3.upload_host().as_bytes(),
+            ours,
+            "the route on record is not replaced"
+        );
+    }
+}

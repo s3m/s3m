@@ -274,7 +274,7 @@ async fn handle_standard_file_upload(
 
     maybe_write_stream_metadata(s3, &request, &local_file, &db, &blake3_checksum, part_size)?;
 
-    if db.is_own(s3) {
+    if db.recorded_for(s3)? {
         abort_retired_uploads(s3, &request.host, &request.key, &db).await?;
     }
 
@@ -1473,19 +1473,15 @@ mod tests {
         assert_eq!(db.retired_uploads().unwrap(), Vec::<String>::new());
     }
 
-    /// A pre-v2 state whose metadata names this client, where 0.24.0 stored the file
-    /// by a single PUT beside the multipart upload it had started: the upload is
-    /// aborted, and the file is uploaded again, once, since the `ETag` on record is not
-    /// this release's (#119).
-    #[tokio::test]
-    async fn an_upload_a_single_put_of_0_24_0_left_open_is_aborted() {
+    /// Write the metadata of the pre-v2 state `legacy`, naming this client (`s3`, the
+    /// bucket `bucket`) for `key`.
+    fn names_this_client(
+        dir: &TempDir,
+        legacy: &std::path::Path,
+        key: &str,
+        local_file: &super::LocalFile,
+    ) {
         use crate::stream::state::{StreamMetadata, StreamMode, write_metadata};
-        use mockito::Matcher;
-        let mut server = Server::new_async().await;
-        let s3 = mock_s3(&server.url());
-        let dir = TempDir::new().unwrap();
-        let (request, local_file, legacy, key) =
-            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
         let id = legacy.file_name().unwrap().to_str().unwrap().to_owned();
         write_metadata(
             dir.path(),
@@ -1500,7 +1496,7 @@ mod tests {
                 file_size: local_file.size,
                 file_mtime: local_file.mtime,
                 part_size: 5 * 1024 * 1024,
-                db_key: key.clone(),
+                db_key: key.to_owned(),
                 created_at: 7,
                 updated_at: Some(7),
                 pipe: false,
@@ -1510,6 +1506,73 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// The upload retired in a pre-v2 state is asked about by the route the state was
+    /// taken up for, and by no other: one whose fields run together into the same key
+    /// may share the state, and its metadata (#127).
+    #[tokio::test]
+    async fn an_upload_retired_in_a_pre_v2_state_is_aborted_only_by_its_route() {
+        use mockito::Matcher;
+        for ours in [true, false] {
+            let mut server = Server::new_async().await;
+            let s3 = mock_s3(&server.url());
+            let dir = TempDir::new().unwrap();
+            let (request, local_file, legacy, key) =
+                unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+            names_this_client(&dir, &legacy, &key, &local_file);
+            {
+                let db = Db::open_existing(&legacy, key.clone()).unwrap();
+                db.retire_upload().unwrap();
+                // Taken up for another route first; for this one, `put` claims it.
+                if !ours {
+                    db.db()
+                        .open_tree(crate::stream::db::DB_ROUTES)
+                        .unwrap()
+                        .insert(key.as_bytes(), "v2-another-route")
+                        .unwrap();
+                }
+                db.flush().unwrap();
+            }
+            let abort = server
+                .mock("DELETE", "/bucket/key")
+                .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+                .with_status(204)
+                .expect(usize::from(ours))
+                .create_async()
+                .await;
+            let expected = serve_new_upload(&mut server).await;
+            let report = super::handle_standard_file_upload(
+                &s3,
+                request,
+                super::GlobalArgs::new(),
+                local_file,
+            )
+            .await
+            .unwrap();
+            assert!(report.contains("new-2"), "{report}");
+            for mock in std::iter::once(abort).chain(expected) {
+                mock.assert_async().await;
+            }
+            let db = Db::open_existing(&legacy, key).unwrap();
+            let left: &[&str] = if ours { &[] } else { &["upload-1"] };
+            assert_eq!(db.retired_uploads().unwrap(), left, "ours {ours}");
+        }
+    }
+
+    /// A pre-v2 state whose metadata names this client, where 0.24.0 stored the file
+    /// by a single PUT beside the multipart upload it had started: the upload is
+    /// aborted, and the file is uploaded again, once, since the `ETag` on record is not
+    /// this release's (#119).
+    #[tokio::test]
+    async fn an_upload_a_single_put_of_0_24_0_left_open_is_aborted() {
+        use mockito::Matcher;
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, key) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        names_this_client(&dir, &legacy, &key, &local_file);
         {
             let db = Db::open_existing(&legacy, key.clone()).unwrap();
             db.db().insert(format!("etag {key}"), "\"single\"").unwrap();

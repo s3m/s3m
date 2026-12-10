@@ -233,7 +233,9 @@ refuses or redirects the PUT or the request surely never left (`Db::clear_abort_
 also recorded as its receipt (in the tree `stream::db::DB_RECEIPTS`). In a state
 of a release before 0.25.0, only such an `ETag` is taken, and `Db::new` takes the
 state up again, for the client its metadata names, while its `ETag` is that
-receipt or it keeps a retired upload. In a v2 state, an `ETag` that is not a
+receipt or it keeps a retired upload, as long as it was first taken up for the
+same route (`stream::db::DB_ROUTES`, which `Db::recorded_for` reads: only then are
+its retired uploads asked about). In a v2 state, an `ETag` that is not a
 receipt and is the one the pre-v2 state of the file has for the key was copied
 there by 0.25.0 or 0.26.0: `Db::new` forgets it, and the file is uploaded again
 once. An upload the server will not abort can be retired from a `Db`
