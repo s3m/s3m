@@ -86,6 +86,9 @@ pub use self::listmultipartuploads::ListMultipartUploads;
 mod abortmultipartupload;
 pub use self::abortmultipartupload::AbortMultipartUpload;
 
+mod listparts;
+pub use self::listparts::ListParts;
+
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html>
 mod deleteobject;
 pub use self::deleteobject::{DeleteObject, DeleteObjectOutput};

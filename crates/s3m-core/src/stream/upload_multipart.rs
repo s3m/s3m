@@ -87,6 +87,7 @@ pub async fn upload_multipart(request: MultipartUploadRequest<'_>) -> Result<Str
 
     let (upload_id, additional_checksum) = start_or_resume_upload(
         request.s3,
+        request.key,
         request.sdb,
         actions::CreateMultipartUpload::new(
             request.key,
@@ -562,11 +563,15 @@ async fn upload_pending_parts(parts: PendingParts<'_>, pb: &Bar) -> Result<()> {
 /// resume.
 async fn start_or_resume_upload(
     s3: &S3,
+    key: &str,
     db: &Db,
     create: actions::CreateMultipartUpload<'_>,
     additional_checksum: Option<Checksum>,
 ) -> Result<(String, Option<Checksum>)> {
     if let Some(upload_id) = db.upload_id()? {
+        if !started_here(s3, db) {
+            confirm_upload_is_here(s3, key, &upload_id, db).await?;
+        }
         return Ok((upload_id, resumed_checksum(db, additional_checksum)?));
     }
 
@@ -588,6 +593,31 @@ async fn start_or_resume_upload(
     // save the upload_id to resume if required
     db.save_upload_id(&response.upload_id)?;
     Ok((response.upload_id, additional_checksum))
+}
+
+/// An upload saved by another route than the client's (`streams resume`, a state it
+/// cannot tell is its own) may not be on the server the client sends to: before any
+/// part of the file goes there, ask it (`ListParts`, which sends no object data)
+/// whether it has the upload (#116). Only an answer that names the upload lets the
+/// parts go; `NoSuchUpload` keeps the saved state, as an answer to a part would, and
+/// any other answer stops the upload with nothing sent.
+async fn confirm_upload_is_here(s3: &S3, key: &str, upload_id: &str, db: &Db) -> Result<()> {
+    let mut lookup = actions::ListParts::new(key, upload_id);
+    lookup.max_parts = Some("1".to_string());
+    match lookup.request(s3).await {
+        Ok(listed) if listed.upload_id == upload_id => Ok(()),
+        Ok(_) => Err(anyhow!(
+            "the server answered the lookup of multipart upload {upload_id} with another \
+             upload: no part was sent, and its saved state was kept"
+        )),
+        Err(error) if upload_is_gone(&error, false) => {
+            Err(forget_gone_upload(s3, db, &error.to_string()))
+        }
+        Err(error) => Err(anyhow!(
+            "could not ask the server whether it has multipart upload {upload_id} ({error}): \
+             no part was sent, and its saved state was kept"
+        )),
+    }
 }
 
 /// The additional checksum of a multipart upload that is being resumed: the one the
@@ -2907,7 +2937,8 @@ mod tests {
     /// A state of the earlier bucket-less form, opened by its key (as
     /// `streams resume` does), is not known to be this client's: the
     /// `NoSuchUpload` of its route does not erase it, and no abort is sent
-    /// (#115), as for an upload started on another host (#84).
+    /// (#115), as for an upload started on another host (#84); no part is sent
+    /// before the server says it has the upload (#116).
     #[tokio::test]
     async fn an_ambiguous_bucketless_state_opened_by_its_key_is_kept() {
         let mut server = Server::new_async().await;
@@ -2918,16 +2949,17 @@ mod tests {
             None,
             false,
         );
+        // The server is asked first (#116): no part of the file goes to it.
         let gone = server
-            .mock("PUT", "/base/key")
-            .match_query(Matcher::Any)
+            .mock("GET", "/base/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "original".into()))
             .with_status(404)
             .with_body(NO_SUCH_UPLOAD)
-            .expect_at_least(1)
+            .expect(1)
             .create_async()
             .await;
         let mut nothing = Vec::new();
-        for method in ["POST", "DELETE"] {
+        for method in ["PUT", "POST", "DELETE"] {
             nothing.push(
                 server
                     .mock(method, Matcher::Any)
@@ -3089,12 +3121,19 @@ mod tests {
         db.create_parts([(1, 0, 4), (2, 4, 4), (3, 8, 2)], None)
             .unwrap();
 
+        // The server is asked first (#116): no part of the file goes to it.
         let elsewhere = server
-            .mock("PUT", "/bucket/key")
-            .match_query(Matcher::Any)
+            .mock("GET", "/bucket/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "uid".into()))
             .with_status(404)
             .with_body(NO_SUCH_UPLOAD)
             .expect(1)
+            .create_async()
+            .await;
+        let part = server
+            .mock("PUT", "/bucket/key")
+            .match_query(Matcher::Any)
+            .expect(0)
             .create_async()
             .await;
 
@@ -3104,6 +3143,7 @@ mod tests {
             .to_string();
 
         elsewhere.assert_async().await;
+        part.assert_async().await;
         assert!(error.contains("its saved state was kept"), "{error}");
         assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
         assert_eq!(db.db_parts().unwrap().len(), 3);
@@ -3166,6 +3206,102 @@ mod tests {
         assert_eq!(db.check().unwrap(), None);
     }
 
+    /// A resumed upload saved by another route is looked up first (#116): a lookup
+    /// that is refused, or answered with another upload, stops it with no part sent
+    /// and its state kept; the client's own upload is not looked up.
+    #[tokio::test]
+    async fn a_part_goes_to_another_route_only_once_it_has_the_upload() {
+        let started_on = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", "http://127.0.0.1:9"),
+            Some("bucket".to_string()),
+            false,
+        );
+        for (status, body, said) in [
+            (
+                403,
+                "<Error><Code>AccessDenied</Code><Message>no</Message></Error>",
+                "could not ask",
+            ),
+            (
+                200,
+                "<ListPartsResult><Bucket>bucket</Bucket><Key>key</Key><UploadId>other</UploadId>\
+                 <IsTruncated>false</IsTruncated></ListPartsResult>",
+                "with another upload",
+            ),
+        ] {
+            let mut server = Server::new_async().await;
+            let s3 = checksum_s3(&server);
+            let dir = tempfile::tempdir().unwrap();
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            file.write_all(b"0123456789").unwrap();
+            let db = Db::new(&started_on, "key", "checksum", 1, dir.path()).unwrap();
+            db.save_upload_id("uid").unwrap();
+            db.create_parts([(1, 0, 4), (2, 4, 4), (3, 8, 2)], None)
+                .unwrap();
+            let lookup = server
+                .mock("GET", "/bucket/key")
+                .match_query(Matcher::UrlEncoded("uploadId".into(), "uid".into()))
+                .with_status(status)
+                .with_body(body)
+                .expect(1)
+                .create_async()
+                .await;
+            let mut nothing = Vec::new();
+            for method in ["PUT", "POST", "DELETE"] {
+                nothing.push(
+                    server
+                        .mock(method, Matcher::Any)
+                        .match_query(Matcher::Any)
+                        .expect(0)
+                        .create_async()
+                        .await,
+                );
+            }
+            let error = upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path()))
+                .await
+                .unwrap_err()
+                .to_string();
+            lookup.assert_async().await;
+            for mock in nothing {
+                mock.assert_async().await;
+            }
+            assert!(error.contains(said), "{error}");
+            assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
+            assert_eq!(db.db_parts().unwrap().len(), 3);
+        }
+
+        // The client's own: its parts go at once.
+        let mut server = Server::new_async().await;
+        let s3 = checksum_s3(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let db = Db::new(&s3, "key", "checksum", 1, dir.path()).unwrap();
+        db.save_upload_id("uid").unwrap();
+        let lookup = server
+            .mock("GET", "/bucket/key")
+            .match_query(Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let gone = server
+            .mock("PUT", "/bucket/key")
+            .match_query(Matcher::Any)
+            .with_status(404)
+            .with_body(NO_SUCH_UPLOAD)
+            .expect_at_least(1)
+            .create_async()
+            .await;
+        assert!(
+            upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path()))
+                .await
+                .is_err()
+        );
+        lookup.assert_async().await;
+        gone.assert_async().await;
+    }
+
     // #84 review: the abort paths (#80, #83) must not act on another server than the
     // one the upload was started on. It never had the upload: its 404 NoSuchUpload
     // was taken for "already aborted", and its 204 for an abort, and both erased the
@@ -3189,6 +3325,17 @@ mod tests {
         // upload would be aborted.
         db.create_parts([(1, 0, 4), (2, 4, 6)], None).unwrap();
 
+        // This server has an upload of that id (#116): what follows is the abort.
+        let _lookup = server
+            .mock("GET", "/bucket/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "uid".into()))
+            .with_body(
+                "<ListPartsResult><Bucket>bucket</Bucket><Key>key</Key>\
+                 <UploadId>uid</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>",
+            )
+            .expect(1)
+            .create_async()
+            .await;
         let abort = server
             .mock("DELETE", "/bucket/key")
             .match_query(Matcher::Any)

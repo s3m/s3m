@@ -357,6 +357,38 @@ pub struct ListMultipartUploadsResult {
     pub encoding_type: Option<String>,
 }
 
+/// The answer of `ListParts`: a page of the parts of one multipart upload.
+#[derive(Deserialize, Debug)]
+pub struct ListPartsResult {
+    #[serde(rename = "Bucket", default)]
+    pub bucket: String,
+    #[serde(rename = "Key")]
+    pub key: String,
+    #[serde(rename = "UploadId")]
+    pub upload_id: String,
+    #[serde(rename = "NextPartNumberMarker")]
+    pub next_part_number_marker: Option<String>,
+    #[serde(
+        rename = "IsTruncated",
+        default,
+        deserialize_with = "bool_deserializer"
+    )]
+    pub is_truncated: bool,
+    #[serde(rename = "Part", default)]
+    pub part: Option<Vec<ListedPart>>,
+}
+
+/// A part that `ListParts` lists.
+#[derive(Deserialize, Debug)]
+pub struct ListedPart {
+    #[serde(rename = "PartNumber")]
+    pub part_number: u16,
+    #[serde(rename = "ETag")]
+    pub etag: String,
+    #[serde(rename = "Size")]
+    pub size: u64,
+}
+
 #[derive(Deserialize, Debug)]
 pub struct Upload {
     #[serde(rename = "Initiated")]

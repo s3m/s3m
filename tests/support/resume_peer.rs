@@ -21,6 +21,8 @@ pub(super) struct UploadProbe {
     pub(super) peak: usize,
     pub(super) parts: BTreeMap<u16, Vec<u8>>,
     pub(super) completions: usize,
+    /// `ListParts` asked before any part (#116).
+    pub(super) lookups: usize,
 }
 
 pub(super) async fn observe(listener: TcpListener, transcript: PathBuf) -> Result<UploadProbe> {
@@ -29,8 +31,19 @@ pub(super) async fn observe(listener: TcpListener, transcript: PathBuf) -> Resul
     let arrivals = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(OnceCell::new());
     let mut handlers = JoinSet::new();
-    for _ in 0..4 {
+    let mut lookups = 0;
+    // Three parts and one completion; a lookup is answered here and not counted.
+    let mut spawned = 0;
+    while spawned < 4 {
         let (stream, _) = timeout(Duration::from_secs(20), listener.accept()).await??;
+        let mut reader = BufReader::new(stream);
+        let mut first = String::new();
+        reader.read_line(&mut first).await?;
+        if first.starts_with("GET ") {
+            answer_lookup(reader, &first).await?;
+            lookups += 1;
+            continue;
+        }
         let transcript = transcript.clone();
         let (active, peak, arrivals, gate) = (
             Arc::clone(&active),
@@ -38,10 +51,8 @@ pub(super) async fn observe(listener: TcpListener, transcript: PathBuf) -> Resul
             Arc::clone(&arrivals),
             Arc::clone(&gate),
         );
+        spawned += 1;
         handlers.spawn(async move {
-            let mut reader = BufReader::new(stream);
-            let mut first = String::new();
-            reader.read_line(&mut first).await?;
             let mut words = first.split_whitespace();
             let method = words.next().context("HTTP method")?;
             let target = words.next().context("HTTP target")?;
@@ -111,5 +122,43 @@ pub(super) async fn observe(listener: TcpListener, transcript: PathBuf) -> Resul
         }
     }
     probe.peak = peak.load(Ordering::SeqCst);
+    probe.lookups = lookups;
     Ok(probe)
+}
+
+/// Answer `ListParts` for the saved upload: it is here, with no part yet.
+async fn answer_lookup(mut reader: BufReader<tokio::net::TcpStream>, first: &str) -> Result<()> {
+    let target = first.split_whitespace().nth(1).context("HTTP target")?;
+    let url = url::Url::parse(&format!("http://localhost{target}"))?;
+    ensure!(
+        url.path() == "/bucket/key",
+        "unexpected lookup target: {url}"
+    );
+    ensure!(
+        url.query_pairs()
+            .any(|(key, value)| key == "uploadId" && value == "upload-1"),
+        "lookup without the saved upload ID"
+    );
+    loop {
+        let mut line = String::new();
+        ensure!(
+            reader.read_line(&mut line).await? != 0,
+            "truncated HTTP headers"
+        );
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let body = r#"<?xml version="1.0" encoding="UTF-8"?><ListPartsResult><Bucket>bucket</Bucket><Key>key</Key><UploadId>upload-1</UploadId><IsTruncated>false</IsTruncated></ListPartsResult>"#;
+    reader
+        .into_inner()
+        .write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await?;
+    Ok(())
 }

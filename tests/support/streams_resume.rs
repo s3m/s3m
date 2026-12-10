@@ -137,6 +137,8 @@ async fn resume_three_parts(layout: Layout, slots: usize, saved_parts: usize) ->
         ensure!(status.success(), "-n {slots}: {trace}");
         assert_eq!(stdout, b"ETag: \"final-etag\"\n");
         assert_eq!(probe.completions, 1);
+        // The saved route is not the host's: the server is asked first (#116).
+        assert_eq!(probe.lookups, 1);
         assert_eq!(
             probe.parts,
             std::collections::BTreeMap::from([

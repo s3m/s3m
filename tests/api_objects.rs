@@ -2,7 +2,12 @@
 //! API alone, against `RustFS`: what a program that stores objects of its own
 //! (as the `backup` tool does) relies on.
 
-#![allow(clippy::expect_used, clippy::unwrap_used, clippy::missing_panics_doc)]
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::missing_panics_doc
+)]
 
 mod common;
 
@@ -11,8 +16,8 @@ use futures::TryStreamExt;
 use s3m_core::{
     Credentials, Region, RequestOptions, S3,
     s3::actions::{
-        AbortMultipartUpload, CompleteMultipartUpload, CreateMultipartUpload, GetObject, Part,
-        PutObject, PutObjectReader, UploadPartReader,
+        AbortMultipartUpload, CompleteMultipartUpload, CreateMultipartUpload, GetObject, ListParts,
+        Part, PutObject, PutObjectReader, UploadPartReader,
     },
 };
 use secrecy::SecretString;
@@ -287,4 +292,67 @@ async fn a_multipart_object_is_created_only_where_none_is() {
         .request_if_open(&s3)
         .await
         .expect("abort the refused upload");
+}
+
+/// The parts of an upload are listed with no object data sent, a page at a
+/// time; an upload the server does not have is `NoSuchUpload` (#116).
+#[tokio::test]
+async fn the_parts_of_an_upload_are_listed() {
+    const PART: usize = 5 << 20;
+    let rustfs = RustFSContext::get_or_start().await;
+    let bucket = OwnedBucket::create(&rustfs, "listparts").await;
+    let s3 = client(&rustfs, &bucket.name);
+    let options = RequestOptions::default();
+    let key = "dir/key";
+    let upload_id = CreateMultipartUpload::new(key, None, None, None, None)
+        .request(&s3)
+        .await
+        .expect("create the upload")
+        .upload_id;
+    let all = content(PART + 10);
+    for (index, bytes) in all.chunks(PART).enumerate() {
+        UploadPartReader::new(
+            key,
+            &upload_id,
+            u16::try_from(index + 1).unwrap(),
+            Cursor::new(bytes.to_vec()),
+            u64::try_from(bytes.len()).unwrap(),
+            sha256(bytes),
+        )
+        .request(&s3, &options)
+        .await
+        .expect("upload a part");
+    }
+
+    let mut first = ListParts::new(key, &upload_id);
+    first.max_parts = Some("1".to_string());
+    let page = first.request(&s3).await.expect("list the first part");
+    assert_eq!(page.upload_id, upload_id);
+    assert!(page.is_truncated);
+    let parts = page.part.expect("a part");
+    let [part] = parts.as_slice() else {
+        panic!("{parts:?}")
+    };
+    assert_eq!((part.part_number, part.size), (1, PART as u64));
+
+    let mut rest = ListParts::new(key, &upload_id);
+    rest.part_number_marker = page.next_part_number_marker;
+    let page = rest.request(&s3).await.expect("list the other parts");
+    assert!(!page.is_truncated);
+    let parts = page.part.expect("a part");
+    let [part] = parts.as_slice() else {
+        panic!("{parts:?}")
+    };
+    assert_eq!((part.part_number, part.size), (2, 10));
+
+    AbortMultipartUpload::new(key, &upload_id)
+        .request_if_open(&s3)
+        .await
+        .expect("abort the upload");
+    let error = ListParts::new(key, &upload_id)
+        .request(&s3)
+        .await
+        .expect_err("an aborted upload was listed");
+    assert_eq!(error.status(), Some(404), "{error}");
+    assert_eq!(error.code(), Some("NoSuchUpload"), "{error}");
 }
