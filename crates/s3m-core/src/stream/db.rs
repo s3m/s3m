@@ -140,18 +140,20 @@ fn take_from_pre_v2(
     old_key: &str,
     s3: &S3,
 ) -> Result<()> {
-    let legacy = match legacy::open_for_key(old_dir, old_key) {
+    // Waited for as long as for an upload of its own key, also when another s3m holds
+    // it for another key (which `open_for_key` does not wait for): every put of the
+    // file opens it for a moment.
+    let opened = match legacy::open_for_key(old_dir, old_key) {
+        Ok(None) => open_existing_state(old_dir).map_err(anyhow::Error::from),
+        opened => opened,
+    };
+    let legacy = match opened {
         Ok(Some(legacy)) => legacy,
         // No pre-v2 state of the file.
-        Ok(None) if !old_dir.try_exists()? => return Ok(()),
-        // Another s3m holds it (for another key, as its metadata says, so it was not
-        // waited for): what it has cannot be told now, and the upload goes on without
-        // it. An `ETag` that may be a copy of it is not taken; its retired uploads go
-        // with a later open.
-        Ok(None) => {
-            log::debug!("{}: held by another upload", old_dir.display());
-            return forget_imported_etag(storage, state_key, None, old_key);
-        }
+        Ok(None) => return Ok(()),
+        // Another s3m holds it still: what it has cannot be told now, and the upload
+        // goes on without it. An `ETag` that may be a copy of it is not taken; its
+        // retired uploads go with a later open.
         Err(error) if is_lock_error(&error.to_string()) => {
             log::debug!("{}: {error}", old_dir.display());
             return forget_imported_etag(storage, state_key, None, old_key);
@@ -170,7 +172,9 @@ fn take_from_pre_v2(
 /// such a copy: it is forgotten, and the file is uploaded again, once; so is one that
 /// cannot be compared (`legacy` is `None`: the pre-v2 state is busy). A multipart
 /// upload that may be open beside it was replaced by the single PUT that saved it (a
-/// run stopped before its abort): it is marked to be aborted first, never resumed.
+/// run stopped before its abort): it is marked to be aborted first, never resumed. One
+/// that is not (the completed upload the `ETag` is of) goes with it, so that the next
+/// upload starts anew instead of resuming an upload that is done.
 fn forget_imported_etag(
     storage: &sled::Db,
     state_key: &str,
@@ -195,8 +199,14 @@ fn forget_imported_etag(
     if copied {
         if legacy::may_be_open(storage, state_key)? {
             storage.insert(format!("abort {state_key}"), &b"1"[..])?;
-            storage.flush()?;
+        } else {
+            if let Some(completed) = legacy::existing_tree(storage, DB_COMPLETED)? {
+                completed.remove(state_key)?;
+            }
+            storage.remove(format!("checksum {state_key}"))?;
+            storage.remove(state_key)?;
         }
+        storage.flush()?;
         storage.remove(&record)?;
         storage.flush()?;
     }

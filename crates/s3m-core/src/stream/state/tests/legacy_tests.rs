@@ -836,3 +836,64 @@ fn an_empty_own_state_takes_no_retired_upload_and_hides_nothing() {
     let own = open_state(&own_dir).unwrap();
     assert!(legacy::holds_nothing(&own).unwrap());
 }
+
+/// A forgotten `ETag` takes the completed upload saved beside it (what 0.26.0 left of
+/// a multipart upload it completed) with it: the next upload starts anew, and does not
+/// fail resuming an upload that is done (#118).
+#[test]
+fn a_forgotten_etag_takes_its_completed_upload_with_it() {
+    const COPIED: &str = "\"9b2cf535f27731c974343645a3985328-2\"";
+    let f = Fixture::new();
+    f.multipart("key", 2, false, true);
+    wait_for_state_lock(&f.dir());
+    let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+    own.save_upload_id("uid-done").unwrap();
+    own.db()
+        .insert(format!("checksum {}", own.state_key()), "")
+        .unwrap();
+    own.db()
+        .insert(format!("etag {}", own.state_key()), COPIED)
+        .unwrap();
+    own.flush().unwrap();
+    let own_dir = own.path().to_owned();
+    drop(own);
+    wait_for_state_lock(&own_dir);
+    let db = f.put("key", 2).unwrap();
+    assert_eq!(db.path(), own_dir);
+    assert_eq!(db.cached_etag().unwrap(), None);
+    assert_eq!(db.upload_id().unwrap(), None);
+    assert!(!db.abort_pending().unwrap());
+    assert!(
+        !db.db()
+            .contains_key(format!("checksum {}", db.state_key()))
+            .unwrap()
+    );
+}
+
+/// Every put of a file opens the pre-v2 state of the file for a moment: one that is
+/// held a moment for another key is waited for, as for the key's own, and an `ETag`
+/// that is not a copy of it is kept (#118).
+#[test]
+fn a_pre_v2_state_held_a_moment_for_another_key_is_waited_for() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, true);
+    f.multipart("other", 2, false, true);
+    wait_for_state_lock(&f.dir());
+    let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+    own.db()
+        .insert(format!("etag {}", own.state_key()), "\"own\"")
+        .unwrap();
+    own.flush().unwrap();
+    let own_dir = own.path().to_owned();
+    drop(own);
+    wait_for_state_lock(&own_dir);
+    let held = open_state(&f.dir()).unwrap();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        drop(held);
+    });
+    let db = f.put("key", 2).unwrap();
+    release.join().unwrap();
+    assert_eq!(db.path(), own_dir);
+    assert_eq!(db.cached_etag().unwrap().as_deref(), Some("\"own\""));
+}
