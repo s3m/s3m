@@ -133,7 +133,7 @@ fn add_transfer_args(cmd: Command, config_streams_path: &Path) -> Command {
             .long("clean")
             .help("clean local multipart stream state")
             .long_help(format!(
-                "Clean broken or completed local multipart state while keeping active/resumable entries.\n\nPath: {}",
+                "Clean broken or completed local multipart state while keeping active or resumable entries, and those with an upload that may still be open.\n\nPath: {}",
                 config_streams_path.display()
             ))
             .num_args(0)

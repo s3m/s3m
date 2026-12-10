@@ -221,10 +221,13 @@ impl Db {
             // One this release completed, stored a single PUT in, or retired an upload
             // of, for the client its metadata names, is taken up again: its `ETag` is
             // this release's own receipt, and a retired upload in it is asked about
-            // again (#115, #117).
+            // again (#115, #117). So is one where an earlier release stored the object
+            // beside an upload that may still be open, which is aborted (#119).
             if legacy::started_by(metadata.as_ref(), &old_key, s3)
                 && (legacy::receipt_is_its_own(&storage, &old_key)?
-                    || legacy::has_retired(&storage, &old_key)?)
+                    || legacy::has_retired(&storage, &old_key)?
+                    || (legacy::is_complete(&storage, &old_key)?
+                        && legacy::may_be_open(&storage, &old_key)?))
             {
                 return Ok(Self {
                     storage,

@@ -296,7 +296,7 @@ fn render_clean_summary(summary: &CleanSummary) -> String {
 
     if !summary.kept.is_empty() {
         lines.push(format!(
-            "Kept {} active/resumable entr{}",
+            "Kept {} entr{} (active, resumable, or with an upload that may be open)",
             summary.kept.len(),
             if summary.kept.len() == 1 { "y" } else { "ies" }
         ));

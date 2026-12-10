@@ -493,7 +493,9 @@ fn test_streams_clean_removes_broken_and_keeps_resumable() {
         assert!(output.status.success());
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("Removed 1 stream state entry"));
-        assert!(stdout.contains("Kept 1 active/resumable entry"));
+        assert!(
+            stdout.contains("Kept 1 entry (active, resumable, or with an upload that may be open)")
+        );
         assert!(!state_dir(&home.path().join(".config").join("s3m"), "broken-id").exists());
         assert!(state_dir(&home.path().join(".config").join("s3m"), &good_id).exists());
     }

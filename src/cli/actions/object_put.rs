@@ -281,7 +281,9 @@ async fn handle_standard_file_upload(
     // A multipart upload of this client's that may still be open beside a stored
     // object (an earlier release did not abort the upload a single PUT replaced, or a
     // completion stopped half way) is to be aborted, never forgotten (#117).
-    if db.is_own(s3) && db.cached_etag()?.is_some() && !db.abort_pending()? && db.may_be_open()? {
+    // The object is on record as stored (`check`, whoever saved it: an `ETag` of a
+    // pre-v2 state that is not this release's receipt is not taken, #115).
+    if db.is_own(s3) && db.check()?.is_some() && !db.abort_pending()? && db.may_be_open()? {
         abort_presumed_open(s3, &request.host, &request.key, &db).await?;
     }
 
@@ -1469,6 +1471,75 @@ mod tests {
         }
         let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
         assert_eq!(db.retired_uploads().unwrap(), Vec::<String>::new());
+    }
+
+    /// A pre-v2 state whose metadata names this client, where 0.24.0 stored the file
+    /// by a single PUT beside the multipart upload it had started: the upload is
+    /// aborted, and the file is uploaded again, once, since the `ETag` on record is not
+    /// this release's (#119).
+    #[tokio::test]
+    async fn an_upload_a_single_put_of_0_24_0_left_open_is_aborted() {
+        use crate::stream::state::{StreamMetadata, StreamMode, write_metadata};
+        use mockito::Matcher;
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, key) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        let id = legacy.file_name().unwrap().to_str().unwrap().to_owned();
+        write_metadata(
+            dir.path(),
+            &StreamMetadata {
+                version: 1,
+                id: id.clone(),
+                host: "s3".into(),
+                bucket: "bucket".into(),
+                key: "key".into(),
+                source_path: local_file.path.clone(),
+                checksum: id,
+                file_size: local_file.size,
+                file_mtime: local_file.mtime,
+                part_size: 5 * 1024 * 1024,
+                db_key: key.clone(),
+                created_at: 7,
+                updated_at: Some(7),
+                pipe: false,
+                compress: false,
+                encrypt: false,
+                mode: StreamMode::FileMultipart,
+            },
+        )
+        .unwrap();
+        {
+            let db = Db::open_existing(&legacy, key.clone()).unwrap();
+            db.db().insert(format!("etag {key}"), "\"single\"").unwrap();
+            db.flush().unwrap();
+        }
+        let abort = server
+            .mock("DELETE", "/bucket/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+        let resumed = server
+            .mock("PUT", "/bucket/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+            .expect(0)
+            .create_async()
+            .await;
+        let expected = serve_new_upload(&mut server).await;
+        let report =
+            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+                .await
+                .unwrap();
+        assert!(report.contains("new-2"), "{report}");
+        for mock in [abort, resumed].into_iter().chain(expected) {
+            mock.assert_async().await;
+        }
+        let db = Db::open_existing(&legacy, key).unwrap();
+        assert_eq!(db.cached_etag().unwrap().as_deref(), Some("\"new-2\""));
+        assert!(!db.may_be_open().unwrap());
     }
 
     /// Where the metadata of a pre-v2 state names this client, the file is recorded
