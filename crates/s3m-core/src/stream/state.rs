@@ -609,7 +609,8 @@ mod tests {
         // An ETag that a single PUT gives does not say this upload was completed (#117).
         db.save_etag("\"etag\"").unwrap();
         assert!(has_upload_id(db.db()).unwrap());
-        db.save_etag("\"etag-2\"").unwrap();
+        db.save_etag("\"d41d8cd98f00b204e9800998ecf8427e-2\"")
+            .unwrap();
         assert!(!has_upload_id(db.db()).unwrap());
         db.mark_abort_pending().unwrap();
         assert!(has_upload_id(db.db()).unwrap());
@@ -1008,6 +1009,13 @@ mod tests {
                 (false, "\"-2\"", true),
                 (false, "\"d41d8-\"", true),
                 (false, "\"d41d8-2x\"", true),
+                (false, "\"revision-0\"", true),
+                (false, "\"abc-2\"", true),
+                (false, "\"0123456789abcdef0123456789abcdeg-2\"", true),
+                (false, "\"d41d8cd98f00b204e9800998ecf8427e-0\"", true),
+                (false, "\"d41d8cd98f00b204e9800998ecf8427e-02\"", true),
+                (false, "\"d41d8cd98f00b204e9800998ecf8427e-10001\"", true),
+                (false, "\"D41D8CD98F00B204E9800998ECF8427E-10000\"", false),
             ] {
                 let dir = tempdir().unwrap();
                 let (db, id) = fixture_db(legacy, "replaced", dir.path());

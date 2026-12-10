@@ -549,10 +549,18 @@ impl Db {
     /// # Errors
     /// Returns an error if the saved state cannot be updated.
     pub fn save_completion(&self, upload_id: &str, etag: &str) -> Result<()> {
-        self.storage
-            .open_tree(DB_COMPLETED)?
-            .insert(&self.key, upload_id)?;
-        self.save_etag(etag)?;
+        use sled::Transactional as _;
+        let completed = self.storage.open_tree(DB_COMPLETED)?;
+        let records: &sled::Tree = &self.storage;
+        // Both or neither: a completion is never on record without its `ETag`.
+        (records, &completed)
+            .transaction(|(records, completed)| {
+                completed.insert(self.key.as_bytes(), upload_id.as_bytes())?;
+                records.insert(format!("etag {}", self.key).as_bytes(), etag.as_bytes())?;
+                Ok::<_, sled::transaction::ConflictableTransactionError<()>>(())
+            })
+            .map_err(|error| anyhow::anyhow!("could not record the completion: {error:?}"))?;
+        self.flush()?;
         Ok(())
     }
 

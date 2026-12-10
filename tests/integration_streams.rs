@@ -1108,7 +1108,8 @@ fn clean_removes_completed_uploads_with_unreadable_metadata() {
                 let (metadata, db) =
                     create_state(layout, home.path(), "done", Some("completed-uid"));
                 db.db_parts().unwrap().clear().unwrap();
-                db.save_etag("\"done-2\"").unwrap();
+                db.save_etag("\"9b2cf535f27731c974343645a3985328-2\"")
+                    .unwrap();
                 let dir = db.path().to_owned();
                 drop(db);
                 let yaml = dir.join("state.yml");

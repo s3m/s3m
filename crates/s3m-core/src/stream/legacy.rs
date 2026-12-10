@@ -114,16 +114,22 @@ pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
     Ok(etag.is_none_or(|etag| !is_multipart_etag(&etag)))
 }
 
-/// Whether `etag` is one a multipart completion gives: a digest, `-`, and the
-/// number of parts.
+/// Whether `etag` is one a multipart completion gives: the hex MD5 of the parts'
+/// digests, `-`, and the number of parts (1 to 10 000).
 fn is_multipart_etag(etag: &[u8]) -> bool {
     let etag = std::str::from_utf8(etag)
         .unwrap_or_default()
         .trim()
         .trim_start_matches("W/")
         .trim_matches('"');
-    etag.rsplit_once('-').is_some_and(|(digest, parts)| {
-        !digest.is_empty() && !parts.is_empty() && parts.bytes().all(|byte| byte.is_ascii_digit())
+    etag.split_once('-').is_some_and(|(digest, parts)| {
+        digest.len() == 32
+            && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            && !parts.starts_with('0')
+            && parts.bytes().all(|byte| byte.is_ascii_digit())
+            && parts
+                .parse::<u16>()
+                .is_ok_and(|parts| (1..=10_000).contains(&parts))
     })
 }
 

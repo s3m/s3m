@@ -69,7 +69,12 @@ impl Fixture {
         let parts = storage.open_tree(DB_PARTS).unwrap();
         storage.open_tree(DB_UPLOADED).unwrap();
         if complete {
-            storage.insert(format!("etag {key}"), "\"done-2\"").unwrap();
+            storage
+                .insert(
+                    format!("etag {key}"),
+                    "\"9b2cf535f27731c974343645a3985328-2\"",
+                )
+                .unwrap();
         } else {
             for (number, seek, chunk) in [(1_u16, 0, PART_SIZE), (2, PART_SIZE, 1)] {
                 let bytes =
@@ -140,7 +145,7 @@ fn completed_legacy_multiparts_are_removable_and_rerunnable() {
             let f = Fixture::new();
             f.multipart("first", 1, checksum_record, true);
             f.multipart(second, 2, checksum_record, true);
-            f.complete_pair(second, "\"done-2\"");
+            f.complete_pair(second, "\"9b2cf535f27731c974343645a3985328-2\"");
         }
     }
 }
@@ -158,7 +163,10 @@ fn unfinished_legacy_mtime_owns_the_parts() {
         drop(open);
         let done = f.put("key", 1).unwrap();
         assert!(done.db_parts().unwrap().is_empty());
-        assert_eq!(done.cached_etag().unwrap().as_deref(), Some("\"done-2\""));
+        assert_eq!(
+            done.cached_etag().unwrap().as_deref(),
+            Some("\"9b2cf535f27731c974343645a3985328-2\"")
+        );
         drop(done);
         wait_for_state_lock(&f.dir());
         let entries = scan_streams(f.home.path()).unwrap();
