@@ -37,6 +37,7 @@ const FIXTURE_PLAINTEXT: &[u8] = b"The quick brown fox jumps over the lazy dog.\
 fn run_s3m_in(home: &Path, args: &[&str]) -> Output {
     Command::new(get_s3m_binary())
         .env("HOME", home)
+        .env_remove("S3M_HOME")
         .args(args)
         .output()
         .unwrap()

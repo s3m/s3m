@@ -151,6 +151,7 @@ fn final_pipe_replays_exact_bytes_within_total_attempt_budget() -> Result<()> {
             .create();
         let mut child = Command::new(env!("CARGO_BIN_EXE_s3m"))
             .env("HOME", home.path())
+            .env_remove("S3M_HOME")
             .env("USERPROFILE", home.path())
             .args(["--config"])
             .arg(&config)

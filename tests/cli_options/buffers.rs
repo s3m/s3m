@@ -66,6 +66,7 @@ fn test_tmp_dir_holds_stdin_buffer_during_upload() -> Result<()> {
 
         let mut child = Command::new(env!("CARGO_BIN_EXE_s3m"))
             .env("HOME", home.path())
+            .env_remove("S3M_HOME")
             .env("TMPDIR", default_tmp.path())
             .args([
                 flag,

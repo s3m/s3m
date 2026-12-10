@@ -27,6 +27,7 @@ fn run_without_config(args: &[&str]) -> String {
     let home = tempdir().unwrap();
     let output = Command::new(get_s3m_binary())
         .env("HOME", home.path())
+        .env_remove("S3M_HOME")
         .args(args)
         .output()
         .unwrap();
@@ -108,6 +109,7 @@ fn test_every_subcommand_help() {
 fn run_with_home(home: &Path, args: &[&str]) -> std::process::Output {
     Command::new(get_s3m_binary())
         .env("HOME", home)
+        .env_remove("S3M_HOME")
         .args(args)
         .output()
         .unwrap()
@@ -208,7 +210,8 @@ fn test_runs_never_write_to_the_users_home() {
     );
     assert!(envs.contains(&(std::ffi::OsStr::new("S3M_HOME"), None)));
 
-    // Every test that starts the binary itself sets its home.
+    // Every test that starts the binary itself sets its home, `S3M_HOME` included:
+    // one exported by the developer would win over `HOME`.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let mut unset = Vec::new();
     let mut dirs = vec![root];
@@ -233,7 +236,7 @@ fn test_runs_never_write_to_the_users_home() {
                 if starts_binary
                     && !window
                         .iter()
-                        .any(|line| line.contains("HOME") || line.contains("env_clear"))
+                        .any(|line| line.contains("S3M_HOME") || line.contains("env_clear"))
                 {
                     unset.push(format!("{}:{}", path.display(), at + 1));
                 }

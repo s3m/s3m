@@ -27,6 +27,7 @@ impl Cli {
     pub fn run(&self, args: &[&str], code: i32) -> Result<String> {
         let output = Command::new(env!("CARGO_BIN_EXE_s3m"))
             .env("HOME", self.home.path())
+            .env_remove("S3M_HOME")
             .env("USERPROFILE", self.home.path())
             .current_dir(&self.work)
             .arg("--config")

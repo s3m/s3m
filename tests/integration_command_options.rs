@@ -59,6 +59,7 @@ impl Cli {
     fn run(&self, args: &[&str]) -> Result<Output> {
         Ok(Command::new(env!("CARGO_BIN_EXE_s3m"))
             .env("HOME", self.home.path())
+            .env_remove("S3M_HOME")
             .env_remove("AWS_ACCESS_KEY_ID")
             .env_remove("AWS_SECRET_ACCESS_KEY")
             .current_dir(&self.work)
@@ -567,6 +568,7 @@ fn environment_credentials_replace_the_config_keys() -> Result<()> {
     let args = ["acl", OBJECT];
     let output = Command::new(env!("CARGO_BIN_EXE_s3m"))
         .env("HOME", cli.home.path())
+        .env_remove("S3M_HOME")
         .env("AWS_ACCESS_KEY_ID", "ENVACCESSKEY")
         .env("AWS_SECRET_ACCESS_KEY", "env-secret")
         .current_dir(&cli.work)
@@ -599,6 +601,7 @@ fn missing_host_keys_fail_before_any_request() -> Result<()> {
     let args = ["acl", OBJECT];
     let output = Command::new(env!("CARGO_BIN_EXE_s3m"))
         .env("HOME", cli.home.path())
+        .env_remove("S3M_HOME")
         .env_remove("AWS_ACCESS_KEY_ID")
         .env_remove("AWS_SECRET_ACCESS_KEY")
         .current_dir(&cli.work)
@@ -628,6 +631,7 @@ fn missing_host_keys_fail_before_any_request() -> Result<()> {
     let args = ["--no-sign-request", "acl", OBJECT];
     let output = Command::new(env!("CARGO_BIN_EXE_s3m"))
         .env("HOME", cli.home.path())
+        .env_remove("S3M_HOME")
         .env_remove("AWS_ACCESS_KEY_ID")
         .env_remove("AWS_SECRET_ACCESS_KEY")
         .current_dir(&cli.work)
@@ -654,6 +658,7 @@ fn missing_host_keys_fail_before_any_request() -> Result<()> {
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_s3m"))
             .env("HOME", cli.home.path())
+            .env_remove("S3M_HOME")
             .env_remove("AWS_ACCESS_KEY_ID")
             .env_remove("AWS_SECRET_ACCESS_KEY")
             .current_dir(&cli.work)
@@ -1833,6 +1838,7 @@ fn get_progress_reaches_a_terminal_unless_quiet() -> Result<()> {
 
         let output = Command::new("script")
             .env("HOME", cli.home.path())
+            .env_remove("S3M_HOME")
             .env("TERM", "xterm")
             .current_dir(&cli.work)
             .args(["-q", "-e", "-c", &command, "/dev/null"])

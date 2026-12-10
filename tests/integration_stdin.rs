@@ -60,6 +60,7 @@ fn pipe_aliases_preserve_binary_bytes_and_empty_input() {
             .create();
         let mut child = Command::new(get_s3m_binary())
             .env("HOME", home.path())
+            .env_remove("S3M_HOME")
             .args([
                 "--config",
                 config.path().to_str().unwrap(),
@@ -126,6 +127,7 @@ fn pipe_upload_reports_the_completion_headers() {
         .create();
     let mut child = Command::new(get_s3m_binary())
         .env("HOME", home.path())
+        .env_remove("S3M_HOME")
         .args([
             "--config",
             config.path().to_str().unwrap(),
@@ -203,6 +205,7 @@ fn failed_pipe_reports_error_removes_buffer_and_does_not_claim_resumability() {
         .create();
     let mut child = Command::new(get_s3m_binary())
         .env("HOME", home.path())
+        .env_remove("S3M_HOME")
         .args([
             "--config",
             config.path().to_str().unwrap(),
@@ -278,6 +281,7 @@ fn pipe_with_a_failed_completion(abort_status: usize, abort_body: &str) {
 
     let mut child = Command::new(get_s3m_binary())
         .env("HOME", home.path())
+        .env_remove("S3M_HOME")
         .arg("--config")
         .arg(config.path())
         .args(["--pipe", "--compress", "s3/bucket/key"])
@@ -385,6 +389,7 @@ fn upload_conflicts_and_missing_sources_fail_before_requests() {
     ] {
         let output = Command::new(get_s3m_binary())
             .env("HOME", home.path())
+            .env_remove("S3M_HOME")
             .args(["--config", config.path().to_str().unwrap()])
             .args(&args)
             .stdin(Stdio::null())
