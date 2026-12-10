@@ -99,17 +99,16 @@ pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
     if db.contains_key(format!("abort {key}"))? {
         return Ok(true);
     }
-    // Looked at without making it: a listing does not write a state.
-    let recorded = has_tree(db, super::db::DB_COMPLETED);
-    if recorded && db.open_tree(super::db::DB_COMPLETED)?.get(key)? == Some(upload_id) {
+    // Looked at without making them: a listing does not write a state.
+    if let Some(completed) = existing_tree(db, super::db::DB_COMPLETED)?
+        && completed.get(key)? == Some(upload_id)
+    {
         return Ok(false);
     }
     if !is_complete(db, key)? {
         return Ok(true);
     }
-    if !db.open_tree(super::db::DB_PARTS)?.is_empty()
-        || !db.open_tree(super::db::DB_UPLOADED)?.is_empty()
-    {
+    if tree_has_any(db, super::db::DB_PARTS)? || tree_has_any(db, super::db::DB_UPLOADED)? {
         return Ok(true);
     }
     let etag = db.get(format!("etag {key}"))?;
@@ -119,6 +118,21 @@ pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
 /// Whether `db` has the tree `name`, looked at without making it.
 pub(crate) fn has_tree(db: &sled::Db, name: &str) -> bool {
     db.tree_names().iter().any(|tree| tree == name.as_bytes())
+}
+
+/// The tree `name` of `db`, if it has one: looked at without making it, so that
+/// reading a state writes nothing to it. A tree that is not there is empty.
+pub(crate) fn existing_tree(db: &sled::Db, name: &str) -> sled::Result<Option<sled::Tree>> {
+    if has_tree(db, name) {
+        db.open_tree(name).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+
+/// Whether the tree `name` of `db` has anything, looked at without making it.
+pub(crate) fn tree_has_any(db: &sled::Db, name: &str) -> sled::Result<bool> {
+    Ok(existing_tree(db, name)?.is_some_and(|tree| !tree.is_empty()))
 }
 
 /// Whether `etag` is one a multipart completion gives: the hex MD5 of the parts'

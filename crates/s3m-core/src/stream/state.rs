@@ -347,19 +347,20 @@ fn inspect_db(db: &sled::Db, key: Option<String>) -> Result<DbSnapshot> {
 
     let abort_pending = db.contains_key(format!("abort {db_key}").as_bytes())?;
 
-    let pending_tree = db.open_tree(DB_PARTS)?;
-    let uploaded_tree = db.open_tree(DB_UPLOADED)?;
+    // Looked at without making them: a listing does not write a state (#121).
+    let pending_tree = legacy::existing_tree(db, DB_PARTS)?;
+    let uploaded_tree = legacy::existing_tree(db, DB_UPLOADED)?;
 
     let mut snapshot = DbSnapshot {
         upload_id,
         etag,
         abort_pending,
-        parts_pending: pending_tree.len(),
-        parts_uploaded: uploaded_tree.len(),
+        parts_pending: pending_tree.as_ref().map_or(0, sled::Tree::len),
+        parts_uploaded: uploaded_tree.as_ref().map_or(0, sled::Tree::len),
         bytes_uploaded: 0,
     };
 
-    for item in uploaded_tree.iter().values() {
+    for item in uploaded_tree.iter().flat_map(|tree| tree.iter().values()) {
         let value = item?;
         let part: Part = from_bytes::<Part, RkyvError>(&value)?;
         snapshot.bytes_uploaded += part.get_chunk();
@@ -378,9 +379,7 @@ pub(super) fn read_record(db: &sled::Db, key: &str) -> Result<Option<String>> {
 /// Whether the state keeps the only record of an upload that may still be open on its
 /// server ([`legacy::may_be_open`]), or of one retired from it and not yet aborted.
 fn has_upload_id(db: &sled::Db) -> Result<bool> {
-    if legacy::has_tree(db, crate::stream::db::DB_RETIRED)
-        && !db.open_tree(crate::stream::db::DB_RETIRED)?.is_empty()
-    {
+    if legacy::tree_has_any(db, crate::stream::db::DB_RETIRED)? {
         return Ok(true);
     }
     for key in db.iter().keys() {
@@ -705,6 +704,37 @@ mod tests {
                 .iter()
                 .any(|name| name == crate::stream::db::DB_COMPLETED.as_bytes())
         );
+    }
+
+    /// Listing the states writes nothing to them: a state with the default tree
+    /// alone (a single PUT of 0.24.0) is given no part tree, no tree of completions
+    /// and no tree of retired uploads (#121).
+    #[test]
+    fn a_listing_leaves_a_single_put_state_as_it_is() {
+        let dir = tempdir().unwrap();
+        let path = state_dir(dir.path(), "single");
+        fs::create_dir_all(&path).unwrap();
+        let key = format!("{} key 1", &test_s3().hash()[..8]);
+        {
+            let db = crate::stream::db::open_state(&path).unwrap();
+            db.insert(key.as_bytes(), "uid".as_bytes()).unwrap();
+            db.insert(format!("etag {key}").as_bytes(), "\"plain\"".as_bytes())
+                .unwrap();
+            db.flush().unwrap();
+        }
+        wait_for_state_lock(&path);
+        let trees = |path: &Path| {
+            let db = crate::stream::db::open_state(path).unwrap();
+            let mut names = db.tree_names();
+            names.sort();
+            names
+        };
+        let before = trees(&path);
+        wait_for_state_lock(&path);
+        let entries = scan_streams(dir.path()).unwrap();
+        assert_eq!(entries.len(), 1);
+        wait_for_state_lock(&path);
+        assert_eq!(trees(&path), before);
     }
 
     mod legacy_tests;
