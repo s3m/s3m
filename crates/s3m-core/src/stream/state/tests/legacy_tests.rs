@@ -754,11 +754,20 @@ fn an_upload_beside_a_forgotten_etag_is_to_be_aborted() {
 
 /// While another s3m holds the pre-v2 state of the file, the v2 state is opened all
 /// the same: an `ETag` there that may be a copy is not taken, and the retired uploads
-/// wait for a later open (#118, #128).
+/// wait for a later open (#118, #128). So too when its metadata names another key,
+/// whose upload is not waited for.
 #[test]
 fn a_busy_pre_v2_state_does_not_stop_the_v2_state() {
+    for named in ["key", "other"] {
+        a_busy_pre_v2_state_named_for(named);
+    }
+}
+
+fn a_busy_pre_v2_state_named_for(named: &str) {
     let f = Fixture::new();
     f.multipart("key", 2, false, true);
+    // The metadata names the last key uploaded.
+    f.multipart(named, 2, false, true);
     wait_for_state_lock(&f.dir());
     let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
     own.save_upload_id("uid-own").unwrap();
@@ -773,8 +782,8 @@ fn a_busy_pre_v2_state_does_not_stop_the_v2_state() {
     // s3m that holds it, as it always did.)
     let busy = open_state(&f.dir()).unwrap();
     let db = f.put("key", 2).unwrap();
-    assert_eq!(db.path(), own_dir);
-    assert_eq!(db.cached_etag().unwrap(), None);
+    assert_eq!(db.path(), own_dir, "{named}");
+    assert_eq!(db.cached_etag().unwrap(), None, "{named}");
     drop(busy);
 }
 

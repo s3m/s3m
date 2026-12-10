@@ -142,10 +142,16 @@ fn take_from_pre_v2(
 ) -> Result<()> {
     let legacy = match legacy::open_for_key(old_dir, old_key) {
         Ok(Some(legacy)) => legacy,
-        Ok(None) => return Ok(()),
-        // Another s3m holds it: what it has cannot be told now, and the upload goes on
-        // without it. An `ETag` that may be a copy of it is not taken; its retired
-        // uploads go with a later open.
+        // No pre-v2 state of the file.
+        Ok(None) if !old_dir.try_exists()? => return Ok(()),
+        // Another s3m holds it (for another key, as its metadata says, so it was not
+        // waited for): what it has cannot be told now, and the upload goes on without
+        // it. An `ETag` that may be a copy of it is not taken; its retired uploads go
+        // with a later open.
+        Ok(None) => {
+            log::debug!("{}: held by another upload", old_dir.display());
+            return forget_imported_etag(storage, state_key, None, old_key);
+        }
         Err(error) if is_lock_error(&error.to_string()) => {
             log::debug!("{}: {error}", old_dir.display());
             return forget_imported_etag(storage, state_key, None, old_key);
@@ -300,8 +306,13 @@ impl Db {
             && previous_key != state_key
         {
             let previous_dir = Self::destination_dir(path, checksum, &previous_key);
-            if let Some(storage) = open_existing_state(&previous_dir)? {
-                take_from_pre_v2(&storage, &previous_key, &old_dir, &old_key, s3)?;
+            // Like the client's own, unless it holds nothing (#123).
+            if let Some(storage) = open_existing_state(&previous_dir)?
+                && {
+                    take_from_pre_v2(&storage, &previous_key, &old_dir, &old_key, s3)?;
+                    !legacy::holds_nothing(&storage)?
+                }
+            {
                 return Ok(Self {
                     storage,
                     key: previous_key,
@@ -1259,8 +1270,47 @@ mod tests {
         legacy.flush()?;
         drop(legacy);
         let db = Db::new(&s3, "key", "checksum", 2, dir.path())?;
-        assert_eq!(db.path(), previous_dir);
         assert_eq!(db.cached_etag()?, None);
+        drop(db);
+        let copy = Db::open(&previous_dir, previous_key.clone())?;
+        assert_eq!(copy.db().get(format!("etag {previous_key}"))?, None);
+        Ok(())
+    }
+
+    /// A state under the earlier spelling of the route that holds nothing does not
+    /// hide the upload saved in the pre-v2 state of the file, as the client's own
+    /// does not (#123); one that holds something is the one.
+    #[test]
+    fn an_empty_state_of_the_earlier_spelling_does_not_hide_a_saved_upload() -> Result<()> {
+        let s3 = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", "http://127.0.0.1:9000/"),
+            Some("bucket".to_string()),
+            false,
+        );
+        let previous = s3
+            .previous_upload_host()
+            .ok_or_else(|| anyhow::anyhow!("none"))?;
+        let dir = tempdir()?;
+        let previous_key = format!("{previous} key 2");
+        let previous_dir = Db::destination_dir(dir.path(), "checksum", &previous_key);
+        drop(Db::open(&previous_dir, previous_key.clone())?);
+        let old_dir = Db::state_dir(dir.path(), "checksum");
+        let old_key = format!("{} key 2", &s3.hash()[..8]);
+        let legacy = open_state(&old_dir)?;
+        legacy.insert(&old_key, "uid-old")?;
+        legacy.flush()?;
+        drop(legacy);
+        let db = Db::new(&s3, "key", "checksum", 2, dir.path())?;
+        assert_eq!(db.path(), old_dir);
+        assert_eq!(db.upload_id()?.as_deref(), Some("uid-old"));
+        drop(db);
+        let held = Db::open(&previous_dir, previous_key.clone())?;
+        held.save_upload_id("uid-previous")?;
+        drop(held);
+        let db = Db::new(&s3, "key", "checksum", 2, dir.path())?;
+        assert_eq!(db.path(), previous_dir);
+        assert_eq!(db.upload_id()?.as_deref(), Some("uid-previous"));
         Ok(())
     }
 
