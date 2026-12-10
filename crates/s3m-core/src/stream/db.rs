@@ -342,17 +342,21 @@ impl Db {
     }
 
     /// The `ETag` saved by the last completed upload of this file to this key, as the
-    /// server returned it (usually quoted).
+    /// server returned it (usually quoted). In a state of a release before 0.25.0, only
+    /// one that this release saved there (its receipt) is: another release, on this
+    /// route or on another one with the same state, may have saved any other (#115).
     ///
     /// # Errors
     ///
     /// Will return `Err` if can not query the db
     pub fn cached_etag(&self) -> Result<Option<String>> {
-        Ok(self
-            .storage
-            .get(format!("etag {}", self.key).as_bytes())?
-            .map(|s| String::from_utf8(s.to_vec()))
-            .transpose()?)
+        let Some(etag) = self.storage.get(format!("etag {}", self.key).as_bytes())? else {
+            return Ok(None);
+        };
+        if self.pre_v2() && !legacy::receipt_is(&self.storage, &self.key, &etag)? {
+            return Ok(None);
+        }
+        Ok(Some(String::from_utf8(etag.to_vec())?))
     }
 
     /// Forget a completed upload of this file to this key: its saved `ETag` and its
@@ -628,7 +632,8 @@ impl Db {
         self.mark_replaced_in()
     }
 
-    /// Serialize the single PUTs of this state (see [`Db::mark_replaced`]).
+    /// Serialize the uploads of this state, single PUT and multipart (see
+    /// [`Db::mark_replaced`]).
     pub(crate) async fn replacing(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.replacing.lock().await
     }
@@ -1159,6 +1164,9 @@ mod tests {
         assert!(db.flush().is_ok());
         assert_eq!(db.flush()?, 0);
         assert_eq!(db.check()?, Some("ETag: etag".to_string()));
+        assert_eq!(db.cached_etag()?.as_deref(), Some("etag"));
+        // A receipt is of a state of a release before 0.25.0 alone.
+        assert!(!legacy::has_tree(db.db(), DB_RECEIPTS));
         assert_eq!(db.upload_id()?, Some("uid".to_string()));
         assert_eq!(db.db().len(), 2);
         assert_eq!(db.db_parts()?.len(), 0);

@@ -134,13 +134,20 @@ pub(crate) fn existing_tree(db: &sled::Db, name: &str) -> sled::Result<Option<sl
 /// ([`DB_RECEIPTS`](super::db::DB_RECEIPTS)): what a release before 0.25.0 saved is
 /// not, nor anything after it.
 pub(crate) fn receipt_is_its_own(db: &sled::Db, key: &str) -> sled::Result<bool> {
-    let Some(receipts) = existing_tree(db, super::db::DB_RECEIPTS)? else {
-        return Ok(false);
-    };
     let Some(etag) = db.get(format!("etag {key}"))? else {
         return Ok(false);
     };
-    Ok(receipts.get(key)? == Some(etag) && !db.contains_key(format!("abort {key}"))?)
+    Ok(receipt_is(db, key, &etag)? && !db.contains_key(format!("abort {key}"))?)
+}
+
+/// Whether `etag` is the receipt this release wrote for `key` in `db`
+/// ([`DB_RECEIPTS`](super::db::DB_RECEIPTS)).
+pub(crate) fn receipt_is(db: &sled::Db, key: &str, etag: &[u8]) -> sled::Result<bool> {
+    Ok(existing_tree(db, super::db::DB_RECEIPTS)?
+        .map(|receipts| receipts.get(key))
+        .transpose()?
+        .flatten()
+        .is_some_and(|receipt| receipt == etag))
 }
 
 /// Whether `db` keeps an upload retired from the state of `key`

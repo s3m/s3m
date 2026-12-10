@@ -2137,6 +2137,84 @@ mod tests {
         assert_eq!(report, "ETag: \"done-2\"");
     }
 
+    /// A multipart upload waits for an upload of the same state that is on its way (a
+    /// single PUT, which may mark the upload saved there as replaced): it sends nothing
+    /// and changes nothing until that one is done (#115).
+    #[tokio::test]
+    async fn a_multipart_upload_waits_for_another_upload_of_its_state() {
+        let mut server = Server::new_async().await;
+        let s3 = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", server.url()),
+            Some("bucket".to_string()),
+            false,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let db = Db::new(&s3, "key", "checksum", 1, dir.path()).unwrap();
+        let other = db.clone();
+        let on_its_way = other.replacing().await;
+        let silent = no_requests(&mut server).await;
+        let waiting = tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path())),
+        )
+        .await;
+        assert!(waiting.is_err(), "it did not wait");
+        for mock in silent {
+            mock.assert_async().await;
+        }
+        assert_eq!(db.upload_id().unwrap(), None);
+        drop(on_its_way);
+    }
+
+    /// The other way: a multipart upload holds its state until it is done, so a single
+    /// PUT of the state waits for it (#115).
+    #[tokio::test]
+    async fn a_multipart_upload_holds_its_state_while_it_is_on_its_way() {
+        let mut server = Server::new_async().await;
+        let s3 = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", server.url()),
+            Some("bucket".to_string()),
+            false,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let db = Db::new(&s3, "key", "checksum", 1, dir.path()).unwrap();
+        db.save_upload_id("uid").unwrap();
+        let _parts = server
+            .mock("PUT", "/bucket/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "uid".into()))
+            .with_header("etag", "\"part\"")
+            .with_body_from_request(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(400));
+                Vec::new()
+            })
+            .create_async()
+            .await;
+        let _complete = server
+            .mock("POST", "/bucket/key")
+            .match_query(Matcher::UrlEncoded("uploadId".into(), "uid".into()))
+            .with_body(COMPLETED_3)
+            .create_async()
+            .await;
+        let other = db.clone();
+        let (report, held) = tokio::join!(
+            upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path())),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                tokio::time::timeout(std::time::Duration::from_millis(300), other.replacing())
+                    .await
+                    .is_err()
+            }
+        );
+        assert_eq!(report.unwrap(), "ETag: \"done-3\"");
+        assert!(held, "the state was free while the upload was on its way");
+    }
+
     const COMPLETED_3: &str = "<CompleteMultipartUploadResult><Location>l</Location><Bucket>bucket</Bucket><Key>key</Key><ETag>\"done-3\"</ETag></CompleteMultipartUploadResult>";
 
     fn ten_bytes_in_parts_of_four<'a>(

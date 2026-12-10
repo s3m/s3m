@@ -413,6 +413,21 @@ fn a_receipt_this_release_wrote_in_a_legacy_state_is_taken_up_again() {
 
 /// A pre-v2 state with an upload this release retired is taken up again by the
 /// client its metadata names, so that the upload is asked about again (#117).
+/// A receipt counts only while nothing is to be aborted in the state: an upload it
+/// replaced and could not abort is taken up by what aborts it, not by the receipt.
+#[test]
+fn a_receipt_with_an_abort_pending_is_not_its_own() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    wait_for_state_lock(&f.dir());
+    let own = f.put("key", 2).unwrap();
+    let key = f.key("key", 2);
+    own.save_etag("\"stored\"").unwrap();
+    assert!(legacy::receipt_is_its_own(own.db(), &key).unwrap());
+    own.mark_abort_pending().unwrap();
+    assert!(!legacy::receipt_is_its_own(own.db(), &key).unwrap());
+}
+
 #[test]
 fn a_legacy_state_with_a_retired_upload_is_taken_up_again() {
     let f = Fixture::new();
@@ -435,4 +450,9 @@ fn a_legacy_state_with_a_retired_upload_is_taken_up_again() {
     let again = f.put("key", 2).unwrap();
     assert_eq!(again.path(), f.dir());
     assert_eq!(again.retired_uploads().unwrap(), ["uid-2"]);
+    // Taken up for its retired upload, not for an `ETag` another release saved.
+    assert_eq!(again.cached_etag().unwrap(), None);
+    // One this release saves there is its own.
+    again.save_etag("\"stored\"").unwrap();
+    assert_eq!(again.cached_etag().unwrap().as_deref(), Some("\"stored\""));
 }
