@@ -140,10 +140,19 @@ fn take_from_pre_v2(
     old_key: &str,
     s3: &S3,
 ) -> Result<()> {
-    let Some(legacy) = legacy::open_for_key(old_dir, old_key)? else {
-        return Ok(());
+    let legacy = match legacy::open_for_key(old_dir, old_key) {
+        Ok(Some(legacy)) => legacy,
+        Ok(None) => return Ok(()),
+        // Another s3m holds it: what it has cannot be told now, and the upload goes on
+        // without it. An `ETag` that may be a copy of it is not taken; its retired
+        // uploads go with a later open.
+        Err(error) if is_lock_error(&error.to_string()) => {
+            log::debug!("{}: {error}", old_dir.display());
+            return forget_imported_etag(storage, state_key, None, old_key);
+        }
+        Err(error) => return Err(error),
     };
-    forget_imported_etag(storage, state_key, &legacy, old_key)?;
+    forget_imported_etag(storage, state_key, Some(&legacy), old_key)?;
     take_retired(storage, state_key, &legacy, old_key, s3)
 }
 
@@ -152,11 +161,14 @@ fn take_from_pre_v2(
 /// 0.24.0 saved for bytes other than the ones the state names (the file changed as it
 /// was read) would skip the file for good (#118). A v2 `ETag` that is not this
 /// release's receipt, and is the one the pre-v2 state of the file has for the key, is
-/// such a copy: it is forgotten, and the file is uploaded again, once.
+/// such a copy: it is forgotten, and the file is uploaded again, once; so is one that
+/// cannot be compared (`legacy` is `None`: the pre-v2 state is busy). A multipart
+/// upload that may be open beside it was replaced by the single PUT that saved it (a
+/// run stopped before its abort): it is marked to be aborted first, never resumed.
 fn forget_imported_etag(
     storage: &sled::Db,
     state_key: &str,
-    legacy: &sled::Db,
+    legacy: Option<&sled::Db>,
     old_key: &str,
 ) -> Result<()> {
     let record = format!("etag {state_key}");
@@ -166,7 +178,19 @@ fn forget_imported_etag(
     if legacy::receipt_is(storage, state_key, &etag)? {
         return Ok(());
     }
-    if legacy.get(format!("etag {old_key}"))? == Some(etag) {
+    // One copied from this release's own receipt there is of an upload it made.
+    let copied = match legacy {
+        Some(legacy) => {
+            legacy.get(format!("etag {old_key}"))? == Some(etag.clone())
+                && !legacy::receipt_is(legacy, old_key, &etag)?
+        }
+        None => true,
+    };
+    if copied {
+        if legacy::may_be_open(storage, state_key)? {
+            storage.insert(format!("abort {state_key}"), &b"1"[..])?;
+            storage.flush()?;
+        }
         storage.remove(&record)?;
         storage.flush()?;
     }
@@ -1178,6 +1202,40 @@ mod tests {
 
         db.forget_upload().unwrap();
         assert_eq!(db.upload_checksum().unwrap(), None);
+    }
+
+    /// A v2 state under the earlier spelling of the route (the endpoint as configured,
+    /// trailing slash included) takes from the pre-v2 state of the file too: an `ETag`
+    /// that 0.25.0 or 0.26.0 copied there is forgotten (#118).
+    #[test]
+    fn a_state_of_the_earlier_spelling_forgets_a_copied_etag() -> Result<()> {
+        let s3 = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", "http://127.0.0.1:9000/"),
+            Some("bucket".to_string()),
+            false,
+        );
+        let previous = s3
+            .previous_upload_host()
+            .ok_or_else(|| anyhow::anyhow!("none"))?;
+        assert_ne!(previous, s3.upload_host());
+        let dir = tempdir()?;
+        let previous_key = format!("{previous} key 2");
+        let previous_dir = Db::destination_dir(dir.path(), "checksum", &previous_key);
+        let copy = Db::open(&previous_dir, previous_key.clone())?;
+        copy.db()
+            .insert(format!("etag {previous_key}"), "\"copied\"")?;
+        copy.flush()?;
+        drop(copy);
+        let old_key = format!("{} key 2", &s3.hash()[..8]);
+        let legacy = open_state(&Db::state_dir(dir.path(), "checksum"))?;
+        legacy.insert(format!("etag {old_key}"), "\"copied\"")?;
+        legacy.flush()?;
+        drop(legacy);
+        let db = Db::new(&s3, "key", "checksum", 2, dir.path())?;
+        assert_eq!(db.path(), previous_dir);
+        assert_eq!(db.cached_etag()?, None);
+        Ok(())
     }
 
     fn test_s3() -> S3 {

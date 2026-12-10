@@ -545,13 +545,24 @@ fn a_shared_directory_lists_every_upload_that_may_be_open() {
 #[test]
 fn an_etag_copied_from_a_pre_v2_state_is_forgotten() {
     const COPIED: &str = "\"9b2cf535f27731c974343645a3985328-2\"";
-    for (etag, receipt, kept) in [
-        (COPIED, false, false),
-        (COPIED, true, true),
-        ("\"other\"", false, true),
+    for (etag, receipt, kept, pre_v2_receipt) in [
+        (COPIED, false, false, false),
+        (COPIED, true, true, false),
+        ("\"other\"", false, true, false),
+        // Copied from this release's own receipt in the pre-v2 state: of its upload.
+        (COPIED, false, true, true),
     ] {
         let f = Fixture::new();
         f.multipart("key", 2, false, true);
+        if pre_v2_receipt {
+            let storage = open_state(&f.dir()).unwrap();
+            storage
+                .open_tree(crate::stream::db::DB_RECEIPTS)
+                .unwrap()
+                .insert(f.key("key", 2).as_bytes(), COPIED)
+                .unwrap();
+            storage.flush().unwrap();
+        }
         wait_for_state_lock(&f.dir());
         let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
         if receipt {
@@ -710,4 +721,57 @@ fn an_upload_retired_in_a_pre_v2_state_goes_with_the_v2_state() {
             assert_eq!(legacy.get(&key).unwrap(), None, "half {half}");
         }
     }
+}
+
+/// A single PUT of 0.26.0 stopped before it aborted the upload it replaced leaves the
+/// upload saved beside its `ETag`, which is the one 0.24.0 saved for the same bytes:
+/// when that `ETag` is forgotten as a copy (#118), the upload is marked to be aborted,
+/// never resumed and completed over the object.
+#[test]
+fn an_upload_beside_a_forgotten_etag_is_to_be_aborted() {
+    const ETAG: &str = "\"9b2cf535f27731c974343645a3985328-2\"";
+    let f = Fixture::new();
+    f.multipart("key", 2, false, true);
+    wait_for_state_lock(&f.dir());
+    let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+    own.save_upload_id("uid-own").unwrap();
+    own.create_part(1, 0, PART_SIZE, None).unwrap();
+    own.db()
+        .insert(format!("etag {}", own.state_key()), ETAG)
+        .unwrap();
+    own.flush().unwrap();
+    let own_dir = own.path().to_owned();
+    drop(own);
+    wait_for_state_lock(&own_dir);
+    let db = f.put("key", 2).unwrap();
+    assert_eq!(db.path(), own_dir);
+    assert_eq!(db.cached_etag().unwrap(), None);
+    assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid-own"));
+    assert!(db.abort_pending().unwrap());
+}
+
+/// While another s3m holds the pre-v2 state of the file, the v2 state is opened all
+/// the same: an `ETag` there that may be a copy is not taken, and the retired uploads
+/// wait for a later open (#118, #128).
+#[test]
+fn a_busy_pre_v2_state_does_not_stop_the_v2_state() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, true);
+    wait_for_state_lock(&f.dir());
+    let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+    own.save_upload_id("uid-own").unwrap();
+    own.db()
+        .insert(format!("etag {}", own.state_key()), "\"other\"")
+        .unwrap();
+    own.flush().unwrap();
+    let own_dir = own.path().to_owned();
+    drop(own);
+    wait_for_state_lock(&own_dir);
+    // (A v2 state that holds nothing gives way to the pre-v2 one, which waits for the
+    // s3m that holds it, as it always did.)
+    let busy = open_state(&f.dir()).unwrap();
+    let db = f.put("key", 2).unwrap();
+    assert_eq!(db.path(), own_dir);
+    assert_eq!(db.cached_etag().unwrap(), None);
+    drop(busy);
 }
