@@ -804,3 +804,35 @@ fn a_state_taken_up_for_an_upload_left_open_records_its_route() {
     assert_eq!(db.path(), f.dir());
     assert!(db.recorded_for(&f.s3).unwrap());
 }
+
+/// An own state that holds nothing takes nothing from the pre-v2 state of the file:
+/// the retired uploads it would take would make it hold something, and hide the upload
+/// this release saved in the pre-v2 state after it retired one there (#123, #128).
+#[test]
+fn an_empty_own_state_takes_no_retired_upload_and_hides_nothing() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    wait_for_state_lock(&f.dir());
+    {
+        // Taken up for this route; its upload retired and a new one saved there.
+        let legacy = f.put("key", 2).unwrap();
+        assert_eq!(legacy.path(), f.dir());
+        assert_eq!(legacy.retire_upload().unwrap().as_deref(), Some("uid-2"));
+        legacy.save_upload_id("uid-new").unwrap();
+        legacy.flush().unwrap();
+    }
+    wait_for_state_lock(&f.dir());
+    // An upload of the route stopped before it saved anything.
+    let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+    let own_dir = own.path().to_owned();
+    drop(own);
+    wait_for_state_lock(&own_dir);
+    let db = f.put("key", 2).unwrap();
+    assert_eq!(db.path(), f.dir());
+    assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid-new"));
+    assert_eq!(db.retired_uploads().unwrap(), ["uid-2"]);
+    drop(db);
+    wait_for_state_lock(&f.dir());
+    let own = open_state(&own_dir).unwrap();
+    assert!(legacy::holds_nothing(&own).unwrap());
+}

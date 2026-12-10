@@ -281,19 +281,18 @@ impl Db {
         let state_dir = Self::destination_dir(path, checksum, &state_key);
         // The client's own state, unless it holds nothing: one left by an upload that
         // stopped before it saved anything does not hide an upload saved in another
-        // state of the file, which is looked for again (#123).
+        // state of the file, which is looked for again (#123). Nothing is taken into it
+        // from the pre-v2 state before then, which would make it hold something.
         let old_dir = Self::state_dir(path, checksum);
         let host: String = s3.hash().chars().take(8).collect();
         let old_key = format!("{host} {key} {mtime}");
         if let Some(storage) = open_existing_state(&state_dir)?
-            && {
-                // A client without a bucket never had a pre-v2 state of its own.
-                if s3.bucket().is_some() {
-                    take_from_pre_v2(&storage, &state_key, &old_dir, &old_key, s3)?;
-                }
-                !legacy::holds_nothing(&storage)?
-            }
+            && !legacy::holds_nothing(&storage)?
         {
+            // A client without a bucket never had a pre-v2 state of its own.
+            if s3.bucket().is_some() {
+                take_from_pre_v2(&storage, &state_key, &old_dir, &old_key, s3)?;
+            }
             return Ok(Self {
                 storage,
                 key: state_key,
@@ -308,11 +307,9 @@ impl Db {
             let previous_dir = Self::destination_dir(path, checksum, &previous_key);
             // Like the client's own, unless it holds nothing (#123).
             if let Some(storage) = open_existing_state(&previous_dir)?
-                && {
-                    take_from_pre_v2(&storage, &previous_key, &old_dir, &old_key, s3)?;
-                    !legacy::holds_nothing(&storage)?
-                }
+                && !legacy::holds_nothing(&storage)?
             {
+                take_from_pre_v2(&storage, &previous_key, &old_dir, &old_key, s3)?;
                 return Ok(Self {
                     storage,
                     key: previous_key,
@@ -1299,12 +1296,22 @@ mod tests {
         let old_key = format!("{} key 2", &s3.hash()[..8]);
         let legacy = open_state(&old_dir)?;
         legacy.insert(&old_key, "uid-old")?;
+        // An upload retired there for this route: the empty state does not take it,
+        // which would make it hold something (#128).
+        legacy
+            .open_tree(DB_ROUTES)?
+            .insert(old_key.as_bytes(), s3.upload_host().as_bytes())?;
+        legacy
+            .open_tree(DB_RETIRED)?
+            .insert("uid-retired", old_key.as_bytes())?;
         legacy.flush()?;
         drop(legacy);
         let db = Db::new(&s3, "key", "checksum", 2, dir.path())?;
         assert_eq!(db.path(), old_dir);
         assert_eq!(db.upload_id()?.as_deref(), Some("uid-old"));
+        assert_eq!(db.retired_uploads()?, ["uid-retired"]);
         drop(db);
+        assert!(legacy::holds_nothing(&open_state(&previous_dir)?)?);
         let held = Db::open(&previous_dir, previous_key.clone())?;
         held.save_upload_id("uid-previous")?;
         drop(held);
