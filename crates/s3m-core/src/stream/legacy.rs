@@ -164,6 +164,26 @@ pub(crate) fn has_retired(db: &sled::Db, key: &str) -> sled::Result<bool> {
     Ok(false)
 }
 
+/// Whether a state has nothing in it: no record, no part, no upload completed or
+/// retired, no receipt.
+pub(crate) fn holds_nothing(db: &sled::Db) -> sled::Result<bool> {
+    if !db.is_empty() {
+        return Ok(false);
+    }
+    for tree in [
+        super::db::DB_PARTS,
+        super::db::DB_UPLOADED,
+        super::db::DB_COMPLETED,
+        super::db::DB_RETIRED,
+        super::db::DB_RECEIPTS,
+    ] {
+        if tree_has_any(db, tree)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Whether the tree `name` of `db` has anything, looked at without making it.
 pub(crate) fn tree_has_any(db: &sled::Db, name: &str) -> sled::Result<bool> {
     Ok(existing_tree(db, name)?.is_some_and(|tree| !tree.is_empty()))

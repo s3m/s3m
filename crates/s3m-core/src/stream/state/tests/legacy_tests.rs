@@ -456,3 +456,55 @@ fn a_legacy_state_with_a_retired_upload_is_taken_up_again() {
     again.save_etag("\"stored\"").unwrap();
     assert_eq!(again.cached_etag().unwrap().as_deref(), Some("\"stored\""));
 }
+
+/// An own state that an upload left before it saved anything does not hide the upload
+/// saved in the pre-v2 state of the file: it is found again, until the own state holds
+/// something (#123).
+#[test]
+fn an_empty_own_state_does_not_hide_a_saved_upload() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    wait_for_state_lock(&f.dir());
+    let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+    let own_dir = own.path().to_owned();
+    assert_ne!(own_dir, f.dir());
+    drop(own);
+    wait_for_state_lock(&own_dir);
+    let again = f.put("key", 2).unwrap();
+    assert_eq!(again.path(), f.dir());
+    assert_eq!(again.upload_id().unwrap().as_deref(), Some("uid-2"));
+    drop(again);
+    wait_for_state_lock(&f.dir());
+    // Once the own state holds an upload, it is the one.
+    Db::own(&f.s3, "key", &f.hash, 2, f.home.path())
+        .unwrap()
+        .save_upload_id("uid-own")
+        .unwrap();
+    wait_for_state_lock(&own_dir);
+    let own = f.put("key", 2).unwrap();
+    assert_eq!(own.path(), own_dir);
+    assert_eq!(own.upload_id().unwrap().as_deref(), Some("uid-own"));
+}
+
+/// What counts as a state that holds nothing: any record, part or tree entry is
+/// something.
+#[test]
+fn a_state_holds_nothing_only_when_every_tree_is_empty() {
+    let dir = tempdir().unwrap();
+    let storage = open_state(dir.path()).unwrap();
+    assert!(legacy::holds_nothing(&storage).unwrap());
+    for tree in [
+        crate::stream::db::DB_PARTS,
+        crate::stream::db::DB_UPLOADED,
+        crate::stream::db::DB_COMPLETED,
+        crate::stream::db::DB_RETIRED,
+        crate::stream::db::DB_RECEIPTS,
+    ] {
+        let t = storage.open_tree(tree).unwrap();
+        t.insert("k", "v").unwrap();
+        assert!(!legacy::holds_nothing(&storage).unwrap(), "{tree}");
+        t.remove("k").unwrap();
+    }
+    storage.insert("k", "v").unwrap();
+    assert!(!legacy::holds_nothing(&storage).unwrap());
+}

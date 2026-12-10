@@ -157,7 +157,12 @@ impl Db {
     pub fn new(s3: &S3, key: &str, checksum: &str, mtime: u128, path: &Path) -> Result<Self> {
         let state_key = format!("{} {key} {mtime}", s3.upload_host());
         let state_dir = Self::destination_dir(path, checksum, &state_key);
-        if let Some(storage) = open_existing_state(&state_dir)? {
+        // The client's own state, unless it holds nothing: one left by an upload that
+        // stopped before it saved anything does not hide an upload saved in another
+        // state of the file, which is looked for again (#123).
+        if let Some(storage) = open_existing_state(&state_dir)?
+            && !legacy::holds_nothing(&storage)?
+        {
             return Ok(Self {
                 storage,
                 key: state_key,
