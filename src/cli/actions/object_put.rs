@@ -433,8 +433,6 @@ async fn may_resume_unowned(
     Ok(no_object_at(s3, &request.key).await.unwrap_or(false))
 }
 
-/// Whether the server says there is no object at `key` (a `HEAD` answered "not
-/// found") or that there is one; the error, as text, when it cannot say.
 /// What `put` says of an upload it keeps and does not resume. The state may be shared
 /// by the uploads of other routes (a pre-v2 state): it is to be deleted only once
 /// `s3m streams` names no other upload in it.
@@ -449,6 +447,8 @@ fn unowned_upload_note(upload_id: &str, abort: &str, state: &Path) -> String {
     )
 }
 
+/// Whether the server says there is no object at `key` (a `HEAD` answered "not
+/// found") or that there is one; the error, as text, when it cannot say.
 pub(crate) async fn no_object_at(s3: &S3, key: &str) -> std::result::Result<bool, String> {
     match actions::HeadObject::new(key, None).request(s3).await {
         Ok(_) => Ok(false),
