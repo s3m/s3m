@@ -388,13 +388,7 @@ async fn state_for(
     {
         let abort = actions::AbortMultipartUpload::new(&request.key, &upload_id)
             .command(&request.host, s3.bucket().unwrap_or_default());
-        eprintln!(
-            "note: the multipart upload {upload_id} saved in {} cannot be told to be this \
-             client's, and the object may have been stored since it was started: it is kept \
-             as it is, not resumed, and the file goes in a new upload. If it is not of \
-             another client, abort it with `{abort}`, then delete {0}",
-            db.path().display()
-        );
+        eprintln!("{}", unowned_upload_note(&upload_id, &abort, db.path()));
     }
     // Let go of it first: another client may be waiting to open it. Nothing of it
     // goes with the file, not its ETag either: what it says is of the route it was
@@ -441,6 +435,20 @@ async fn may_resume_unowned(
 
 /// Whether the server says there is no object at `key` (a `HEAD` answered "not
 /// found") or that there is one; the error, as text, when it cannot say.
+/// What `put` says of an upload it keeps and does not resume. The state may be shared
+/// by the uploads of other routes (a pre-v2 state): it is to be deleted only once
+/// `s3m streams` names no other upload in it.
+fn unowned_upload_note(upload_id: &str, abort: &str, state: &Path) -> String {
+    format!(
+        "note: the multipart upload {upload_id} saved in {} cannot be told to be this \
+         client's, and the object may have been stored since it was started: it is kept \
+         as it is, not resumed, and the file goes in a new upload. If it is not of \
+         another client, abort it with `{abort}`, then delete {0} if `s3m streams` names \
+         no other upload in it",
+        state.display()
+    )
+}
+
 pub(crate) async fn no_object_at(s3: &S3, key: &str) -> std::result::Result<bool, String> {
     match actions::HeadObject::new(key, None).request(s3).await {
         Ok(_) => Ok(false),
@@ -839,7 +847,9 @@ fn additional_checksum(algorithm: &str) -> Option<Checksum> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod tests {
-    use super::{augment_object_lock_error, cached_upload_still_current, same_etag};
+    use super::{
+        augment_object_lock_error, cached_upload_still_current, same_etag, unowned_upload_note,
+    };
     use crate::{
         s3::{ApiError, Credentials, Error, Region, S3},
         stream::db::Db,
@@ -847,6 +857,27 @@ mod tests {
     use mockito::Server;
     use secrecy::SecretString;
     use tempfile::TempDir;
+
+    /// The note names the command that aborts the upload, and says to delete the state
+    /// only once no other upload is named in it: a pre-v2 state may hold the upload of
+    /// another route still to be aborted (#123, #127).
+    #[test]
+    fn the_note_of_a_kept_upload_says_what_to_do() {
+        let note = unowned_upload_note(
+            "uid",
+            "s3m rm s3/bucket/key --abort uid",
+            std::path::Path::new("/state"),
+        );
+        assert!(
+            note.contains("abort it with `s3m rm s3/bucket/key --abort uid`"),
+            "{note}"
+        );
+        assert!(
+            note.ends_with("then delete /state if `s3m streams` names no other upload in it"),
+            "{note}"
+        );
+        assert!(!note.contains("  "), "{note}");
+    }
 
     fn mock_s3(endpoint: &str) -> S3 {
         S3::new(

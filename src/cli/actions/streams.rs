@@ -379,7 +379,8 @@ async fn refuse_unowned_after_a_store(
         "Stream state {id} cannot be told to be this client's, and the object may have \
          been stored since its upload was started, so it is not resumed: upload the file \
          again (s3m <file> <host>/<bucket>/<key>). If the upload is not of another client, \
-         abort it with `{abort}`, then delete {}{}",
+         abort it with `{abort}`, then delete {} if `s3m streams` names no other upload in \
+         it{}",
         db.path().display(),
         unanswered.map_or_else(String::new, |error| format!(
             " (the server could not say whether it has the object: {error})"
@@ -1248,6 +1249,10 @@ mod resume_unowned_tests {
                 );
                 assert!(!error.contains("  "), "{error}");
                 assert!(error.contains("then delete "), "{error}");
+                assert!(
+                    error.contains("if `s3m streams` names no other upload in it"),
+                    "{error}"
+                );
                 assert_eq!(
                     error.contains("could not say whether it has the object"),
                     status == 403,
