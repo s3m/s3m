@@ -319,10 +319,9 @@ async fn handle_standard_file_upload(
         return upload.run(db).await;
     }
 
-    // A multipart upload saved here is replaced once this PUT stores the object: the
-    // library records that it is to be aborted as soon as the server accepts it (#115).
-    // A PUT that fails, or is stopped before, replaced nothing, and the upload stays to
-    // be resumed.
+    // A multipart upload saved here is replaced by this PUT: the library records that
+    // it is to be aborted before the PUT is sent, and takes that back when the server
+    // refuses the PUT, which stores nothing (#115).
     let etag = upload(UploadRequest {
         s3,
         key: &request.key,
@@ -929,14 +928,14 @@ mod tests {
         assert!(db.abort_pending().unwrap());
     }
 
-    /// The multipart upload a single PUT replaces is to be aborted as soon as the server
-    /// accepts the PUT, whatever fails after (here the file changed while it was sent):
-    /// never resumed with what it was created with. A PUT that the server refuses, or
-    /// that is stopped before an answer, replaced nothing, and the upload stays to be
-    /// resumed (#115).
+    /// The multipart upload a single PUT replaces is to be aborted, never resumed with
+    /// what it was created with: on record before the PUT is sent, it stays when the run
+    /// is stopped on the way or when the PUT is stored and something fails after (here
+    /// the file changed while it was sent). A PUT that the server refuses stored
+    /// nothing, and the upload stays to be resumed (#115).
     #[tokio::test]
     async fn the_upload_a_single_put_replaces_is_to_be_aborted_once_it_is_stored() {
-        for case in ["refused", "stopped", "stored"] {
+        for case in ["refused", "stopped", "stored", "unreadable"] {
             let mut server = Server::new_async().await;
             let s3 = mock_s3(&server.url());
             let dir = TempDir::new().unwrap();
@@ -954,6 +953,10 @@ mod tests {
                 "refused" => put
                     .with_status(403)
                     .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>"),
+                // Stored, but the answer says two things.
+                "unreadable" => put
+                    .with_header("etag", "\"one\"")
+                    .with_header("etag", "\"two\""),
                 "stopped" => put.with_body_from_request(|_| {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                     Vec::new()
@@ -994,7 +997,7 @@ mod tests {
             abort.assert_async().await;
             let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
             assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
-            assert_eq!(db.abort_pending().unwrap(), case == "stored", "{case}");
+            assert_eq!(db.abort_pending().unwrap(), case != "refused", "{case}");
             assert_eq!(db.cached_etag().unwrap(), None);
         }
     }

@@ -819,3 +819,22 @@ async fn progress_channel_closes_before_the_put_response() -> Result<()> {
     assert_eq!(response.get("ETag").map(String::as_str), Some(ETAG));
     Ok(())
 }
+
+/// A state of another key is not the PUT's: nothing is sent, and the multipart upload
+/// saved there is not marked to be aborted (#115).
+#[tokio::test]
+async fn a_state_of_another_key_is_refused_before_anything_is_sent() -> Result<()> {
+    // Nothing listens there: a request would fail otherwise.
+    let fixture = Fixture::new("http://127.0.0.1:9".into(), b"body")?;
+    fixture.db.save_upload_id("uid")?;
+    let mut request = fixture.request();
+    request.key = "another key";
+    let error = upload(request)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a state of another key was taken"))?;
+    assert!(error.to_string().contains("not of the key"), "{error}");
+    assert!(!fixture.db.abort_pending()?);
+    assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
+    Ok(())
+}

@@ -87,8 +87,8 @@ impl Fixture {
         storage.flush().unwrap();
     }
 
-    /// `carried`: the `ETag` each of the two takes up; only the one the metadata names
-    /// as this client's has one (#115).
+    /// `carried`: the `ETag` each of the two takes up: none, whatever the metadata
+    /// names (#115).
     fn complete_pair(&self, second: &str, carried: [Option<&str>; 2]) {
         wait_for_state_lock(&self.dir());
         let entries = scan_streams(self.home.path()).unwrap();
@@ -152,11 +152,8 @@ fn completed_legacy_multiparts_are_removable_and_rerunnable() {
             let f = Fixture::new();
             f.multipart("first", 1, checksum_record, true);
             f.multipart(second, 2, checksum_record, true);
-            // The metadata names the last one written.
-            f.complete_pair(
-                second,
-                [None, Some("\"9b2cf535f27731c974343645a3985328-2\"")],
-            );
+            // Not even the one the metadata names.
+            f.complete_pair(second, [None, None]);
         }
     }
 }
@@ -174,7 +171,7 @@ fn unfinished_legacy_mtime_owns_the_parts() {
         drop(open);
         let done = f.put("key", 1).unwrap();
         assert!(done.db_parts().unwrap().is_empty());
-        // The metadata names the unfinished one: the ETag of the other is not taken.
+        // The ETag of a completed one is not taken.
         assert_eq!(done.cached_etag().unwrap(), None);
         drop(done);
         wait_for_state_lock(&f.dir());

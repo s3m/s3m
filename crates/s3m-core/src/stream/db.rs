@@ -167,7 +167,6 @@ impl Db {
             }
         }
 
-        let mut completed_etag = None;
         let old_dir = Self::state_dir(path, checksum);
         let host: String = s3.hash().chars().take(8).collect();
         let old_key = format!("{host} {key} {mtime}");
@@ -199,23 +198,14 @@ impl Db {
                         state_dir: old_dir,
                     });
                 }
-            } else if legacy::started_by(metadata.as_ref(), &old_key, s3) {
-                // A completed key can still have a cached ETag and multipart ID.
-                // Carry only the ETag for the HEAD check into its own directory,
-                // and only where the metadata names this client: the key may be
-                // another route's, whose object the ETag says nothing of.
-                completed_etag = storage.get(format!("etag {old_key}"))?;
             }
+            // A completed key's ETag is not taken: a state of these releases is shared
+            // by routes whose keys collide, and its metadata names only the last one
+            // tried, so the ETag may be of another route's object, or of other bytes
+            // than the ones the key names. The file is uploaded again once (#115).
         }
 
-        let db = Self::open(&state_dir, state_key)?;
-        if let Some(etag) = completed_etag
-            && db.storage.is_empty()
-        {
-            db.storage.insert(format!("etag {}", db.key), etag)?;
-            db.storage.flush()?;
-        }
-        Ok(db)
+        Self::open(&state_dir, state_key)
     }
 
     fn destination_dir(base: &Path, checksum: &str, key: &str) -> PathBuf {
@@ -566,17 +556,29 @@ impl Db {
         Ok(())
     }
 
-    /// Record that a single PUT stored the object: a multipart upload saved here is
-    /// replaced, and is to be aborted ([`Db::mark_abort_pending`]), never resumed. It is
-    /// recorded as soon as the server accepts the PUT, before anything else is checked
-    /// or saved, and never before (#115).
+    /// Record that a single PUT is about to replace the multipart upload saved here: it
+    /// is to be aborted ([`Db::mark_abort_pending`]), never resumed (#115). Returns
+    /// whether this call set the mark, so that a PUT the server refused can take it
+    /// back ([`Db::clear_abort_pending`]).
     ///
     /// # Errors
     /// Returns an error if the saved state cannot be updated.
-    pub fn mark_replaced(&self) -> Result<()> {
+    pub fn mark_replaced(&self) -> Result<bool> {
         if self.storage.contains_key(&self.key)? && !self.abort_pending()? {
             self.mark_abort_pending()?;
+            return Ok(true);
         }
+        Ok(false)
+    }
+
+    /// Take back [`Db::mark_abort_pending`]: the upload is not to be aborted.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be updated.
+    pub fn clear_abort_pending(&self) -> Result<()> {
+        self.storage
+            .remove(format!("abort {}", self.key).as_bytes())?;
+        self.flush()?;
         Ok(())
     }
 
