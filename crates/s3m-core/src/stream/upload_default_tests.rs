@@ -838,3 +838,111 @@ async fn a_state_of_another_key_is_refused_before_anything_is_sent() -> Result<(
     assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
     Ok(())
 }
+
+/// A PUT that surely never left (no connection was made, or the request could not
+/// be made) replaced nothing: the multipart upload it would have replaced stays to be
+/// resumed (#115).
+#[tokio::test]
+async fn a_put_that_never_left_takes_its_mark_back() -> Result<()> {
+    let closed = TcpListener::bind("127.0.0.1:0").await?;
+    let refused = format!("http://{}", closed.local_addr()?);
+    drop(closed);
+    // A server that would take the PUT: a request that cannot be made never reaches it.
+    let mut server = mockito::Server::new_async().await;
+    let never = server
+        .mock("PUT", "/bucket/key")
+        .expect(0)
+        .create_async()
+        .await;
+    for (endpoint, meta) in [(refused, None), (server.url(), Some("human name"))] {
+        let fixture = Fixture::new(endpoint, b"body")?;
+        fixture.db.save_upload_id("uid")?;
+        let mut request = fixture.request();
+        request.globals.retries = 1;
+        request.meta = meta.map(|name| [(name.to_string(), "x".to_string())].into());
+        ensure!(upload(request).await.is_err(), "{meta:?}: the PUT went");
+        ensure!(!fixture.db.abort_pending()?, "{meta:?}: the mark stayed");
+        assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
+    }
+    never.assert_async().await;
+    Ok(())
+}
+
+/// A state of another route is not this PUT's: the upload saved there is not marked,
+/// and the `ETag` of this route's object is not recorded there (#115).
+#[tokio::test]
+async fn a_state_of_another_route_is_left_as_it_is() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let stored = server
+        .mock("PUT", "/bucket/key")
+        .with_header("etag", ETAG)
+        .expect(1)
+        .create_async()
+        .await;
+    let fixture = Fixture::new("http://127.0.0.1:9".into(), b"body")?;
+    fixture.db.save_upload_id("uid")?;
+    let other = S3::new(
+        &Credentials::new("test-access", &SecretString::new("test-secret".into())),
+        &Region::custom("us-east-1", server.url()),
+        Some("bucket".into()),
+        false,
+    );
+    ensure!(
+        !fixture.db.is_own(&other),
+        "the fixture's state is the route's own"
+    );
+    let mut request = fixture.request();
+    request.s3 = &other;
+    upload(request).await?;
+    stored.assert_async().await;
+    ensure!(
+        !fixture.db.abort_pending()?,
+        "another route's upload was marked"
+    );
+    assert_eq!(fixture.db.cached_etag()?, None);
+    assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
+    Ok(())
+}
+
+/// Two PUTs of one state go one after the other: the refusal of the first never takes
+/// back the mark the second needs, when the second may have stored its object (#115).
+#[tokio::test]
+async fn a_refused_put_never_takes_back_the_mark_of_another() -> Result<()> {
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let fixture = Fixture::new(format!("http://{}", listener.local_addr()?), b"body")?;
+    fixture.db.save_upload_id("uid")?;
+    let server = tokio::spawn(async move {
+        let mut first = read_test_put(&listener).await?;
+        // The second is not sent while the first waits for its answer.
+        ensure!(
+            timeout(Duration::from_millis(300), listener.accept())
+                .await
+                .is_err(),
+            "the second PUT was sent before the first was answered"
+        );
+        first
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await?;
+        drop(first);
+        // Stored, with an answer that cannot be read.
+        let mut second = read_test_put(&listener).await?;
+        second
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nETag: \"one\"\r\nETag: \"two\"\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await?;
+        Ok::<_, anyhow::Error>(second)
+    });
+    let (mut one, mut two) = (fixture.request(), fixture.request());
+    one.globals.retries = 1;
+    two.globals.retries = 1;
+    let (first, second) = timeout(DEADLINE, async {
+        tokio::join!(Box::pin(upload(one)), Box::pin(upload(two)))
+    })
+    .await
+    .context("the PUTs must end before the test watchdog")?;
+    drop(server.await??);
+    ensure!(first.is_err() && second.is_err(), "{first:?} {second:?}");
+    ensure!(fixture.db.abort_pending()?, "the mark was taken back");
+    Ok(())
+}

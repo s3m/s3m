@@ -54,16 +54,24 @@ pub async fn upload(request: UploadRequest<'_>) -> Result<String> {
     // It is on record before the PUT is sent, so neither a stop nor an answer that is
     // lost or cannot be read leaves it to be resumed with what it was created with; it
     // is taken back when every attempt was refused, which stores nothing (#115).
-    let marked = request.sdb.mark_replaced()?;
+    // Only an upload of this route is this PUT's to replace, and only this route's
+    // ETag is recorded here.
+    let own = request.sdb.is_own(request.s3);
+    let _replacing = request.sdb.replacing().await;
+    let marked = own && request.sdb.mark_replaced()?;
     let mut maybe_stored = false;
-    let result = put_and_record(&request, &mut maybe_stored).await;
+    let result = put_and_record(&request, own, &mut maybe_stored).await;
     if result.is_err() && marked && !maybe_stored {
         request.sdb.clear_abort_pending()?;
     }
     result
 }
 
-async fn put_and_record(request: &UploadRequest<'_>, maybe_stored: &mut bool) -> Result<String> {
+async fn put_and_record(
+    request: &UploadRequest<'_>,
+    own: bool,
+    maybe_stored: &mut bool,
+) -> Result<String> {
     let progress = if request.quiet {
         None
     } else {
@@ -74,8 +82,9 @@ async fn put_and_record(request: &UploadRequest<'_>, maybe_stored: &mut bool) ->
     let (response, checksum) = loop {
         let source = source_before_attempt(request).await?;
         let answer = put_object(request, progress.as_ref()).await;
-        // Only a refusal (4xx) says nothing was stored.
-        if !matches!(&answer, Err(error) if error.status().is_some_and(|status| (400..500).contains(&status)))
+        // Only a refusal (4xx), or a request that surely never left, stored nothing.
+        if !matches!(&answer, Err(error) if error.nothing_sent()
+            || error.status().is_some_and(|status| (400..500).contains(&status)))
         {
             *maybe_stored = true;
         }
@@ -109,7 +118,9 @@ async fn put_and_record(request: &UploadRequest<'_>, maybe_stored: &mut bool) ->
     }
 
     let etag = &response.get("ETag").ok_or_else(|| anyhow!("no etag"))?;
-    request.sdb.save_etag(etag)?;
+    if own {
+        request.sdb.save_etag(etag)?;
+    }
 
     let mut report = response.iter().fold(String::new(), |mut output, (k, v)| {
         let _ = writeln!(output, "{k}: {v}");

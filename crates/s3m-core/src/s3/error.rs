@@ -138,6 +138,21 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whether the request surely never reached the server: it could not be made, or
+    /// no connection to send it on was made. Anything else may have been received.
+    #[must_use]
+    pub fn nothing_sent(&self) -> bool {
+        match self {
+            Self::Method(_) | Self::Url(_) | Self::HeaderName(_) | Self::HeaderValue(_) => true,
+            Self::Http(error) => error.is_builder() || error.is_connect(),
+            Self::Transport { source, .. } => source
+                .downcast_ref::<hyper_util::client::legacy::Error>()
+                .is_some_and(hyper_util::client::legacy::Error::is_connect),
+            Self::ResponseTimeout { phase, .. } => *phase == "connect",
+            _ => false,
+        }
+    }
+
     /// The S3 error `Code` (e.g. `"NoSuchKey"`) if this is an API error.
     #[must_use]
     pub fn code(&self) -> Option<&str> {

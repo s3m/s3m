@@ -130,6 +130,9 @@ pub struct Db {
     storage: sled::Db,
     key: String,
     state_dir: PathBuf,
+    /// Held by a single PUT from the mark of the upload it replaces to what comes of
+    /// it, so that one PUT never takes back the mark of another (#115).
+    replacing: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Db {
@@ -151,6 +154,7 @@ impl Db {
                 storage,
                 key: state_key,
                 state_dir,
+                replacing: std::sync::Arc::default(),
             });
         }
         if let Some(previous) = s3.previous_upload_host()
@@ -163,6 +167,7 @@ impl Db {
                     storage,
                     key: previous_key,
                     state_dir: previous_dir,
+                    replacing: std::sync::Arc::default(),
                 });
             }
         }
@@ -196,6 +201,7 @@ impl Db {
                         storage,
                         key: old_key,
                         state_dir: old_dir,
+                        replacing: std::sync::Arc::default(),
                     });
                 }
             }
@@ -221,6 +227,7 @@ impl Db {
             storage: open_state(path)?,
             key,
             state_dir: path.to_owned(),
+            replacing: std::sync::Arc::default(),
         })
     }
 
@@ -247,6 +254,7 @@ impl Db {
             storage,
             key,
             state_dir: path.to_path_buf(),
+            replacing: std::sync::Arc::default(),
         })
     }
 
@@ -564,6 +572,15 @@ impl Db {
     /// # Errors
     /// Returns an error if the saved state cannot be updated.
     pub fn mark_replaced(&self) -> Result<bool> {
+        self.mark_replaced_in()
+    }
+
+    /// Serialize the single PUTs of this state (see [`Db::mark_replaced`]).
+    pub(crate) async fn replacing(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.replacing.lock().await
+    }
+
+    fn mark_replaced_in(&self) -> Result<bool> {
         if self.storage.contains_key(&self.key)? && !self.abort_pending()? {
             self.mark_abort_pending()?;
             return Ok(true);
@@ -943,6 +960,7 @@ mod tests {
             storage: db.storage.clone(),
             key: format!("{} other 0", &s3.hash()[0..8]),
             state_dir: db.state_dir.clone(),
+            replacing: std::sync::Arc::default(),
         };
 
         db.save_upload_id("uid")?;
