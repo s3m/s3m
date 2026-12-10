@@ -19,15 +19,16 @@ crates, binary archives, packages, and images from that commit.
 2. **Tag last.** The `X.Y.Z` tag is created by publishing the GitHub release, after every
    build succeeded. There is never a tag to delete or move, and pushing a tag starts
    nothing.
-3. **Versions only go up.** The version must be untagged and above the latest release.
+3. **Version sequence.** After the highest stable tag, the next version must be
+   the next patch, minor, or major. For example, after 0.26.0 the choices are
+   0.26.1, 0.27.0, and 1.0.0.
 4. **One version, two crates.** `s3m` and `s3m-core` share the workspace version and `s3m`
    pins `s3m-core` to it. The guard refuses a release where either differs.
 5. **One compiler.** The guard resolves Rust `stable` to an exact version once; every Rust
    job of the run, PackageCloud included, installs that version, and the release notes end
    with `Built with Rust X.Y.Z`.
-6. **Not atomic.** The release publishes to several places (GitHub, crates.io, GHCR,
-   PackageCloud). Each step is safe to repeat, which is what makes a failure recoverable;
-   see [When something fails](#when-something-fails).
+6. **Recovery.** GitHub, crates.io, GHCR, and PackageCloud publish in separate jobs.
+   See [When something fails](#when-something-fails) to resume a partial release.
 
 ## Daily release
 
@@ -46,14 +47,20 @@ use the same GitHub repository for the fetch and push URLs of `origin`.
    | `just bump-minor` | Minor | 0.26.0 |
    | `just bump-major` | Major | 1.0.0 |
 
-   The bump checks the first changelog heading and the latest stable tag,
-   then runs `just test` on the starting commit. In a temporary worktree it
+   The bump checks the latest stable tag and runs `just test` on the starting
+   commit. In a temporary worktree it
    updates the shared Cargo version and the CLI's `s3m-core` requirement,
    runs `cargo update`, and tests the candidate with `just test` again.
-   A matching `## X.Y.Z Unreleased` heading receives an emoji and the UTC
-   date. A matching heading already prepared with an emoji and date is kept.
-   A successful bump signs the version commit, fast-forwards local `sandbox`,
-   and pushes that exact SHA to `origin/sandbox`.
+   If `CHANGELOG.md` is tracked, the bump replaces `## X.Y.Z Unreleased` or
+   `## Unreleased` with s3m's version, emoji, and UTC date. It keeps a
+   matching dated heading and adds a dependency update entry when there are
+   no pending notes. A numbered pending heading must match the chosen version.
+   A successful bump signs the version commit and fast-forwards local
+   `sandbox`. Push that exact SHA after reviewing it.
+
+   ```sh
+   just bump-minor && candidate=$(git rev-parse HEAD) && git push origin "$candidate:refs/heads/sandbox"
+   ```
 
 2. **Check sandbox CI.** Save the full SHA printed by the bump and check
    **CI OK** in the **Test & Build** push run for that SHA on `sandbox`.
@@ -74,9 +81,18 @@ use the same GitHub repository for the fetch and push URLs of `origin`.
    ```
 
    The recipe verifies the develop gate and dispatches the workflow with the
-   expected SHA. The workflow checks that SHA again before building. After
-   the returned release run succeeds, the recipe rechecks the gate and
-   fast-forwards `main` to the released commit.
+   expected SHA. If a Release run for that SHA already succeeded or is under
+   way, the recipe uses that run. After it succeeds, the recipe rechecks the
+   develop gate and fast-forwards `main` to the released commit.
+
+   The workflow uses the release version's `CHANGELOG.md` entry as the
+   GitHub release notes and stops before building if the entry is missing,
+   empty, duplicated, or still marked Unreleased. Without `CHANGELOG.md`,
+   the notes use commit subjects since the previous stable tag. Before
+   publishing the draft, the workflow verifies every uploaded asset's
+   digest, checks for a crates.io checksum conflict for either crate, and
+   checks the stable tags again. After publication it verifies the public
+   tag and downloaded assets.
 
 ```mermaid
 flowchart TD
@@ -103,33 +119,43 @@ flowchart TD
 
 ## When something fails
 
-Fix the cause and use **Re-run failed jobs** on the run. Every step is safe to repeat:
-finished jobs are not run again, the Rust version stays the one the guard resolved, a draft
-release left by a failed run is replaced, an already published release is kept (and
-re-checked), and a crate version crates.io already has is skipped.
+Fix the cause and use **Re-run failed jobs** on the original run. The retry
+keeps the resolved Rust version and can replace a draft owned by that run.
+It verifies an already published release and checks the checksum of any
+crate that crates.io already holds.
 
 - **Bump failed before the signed commit was promoted.** Correct the reported
   problem on `sandbox` and rerun the same bump.
 - **The sandbox push failed.** The signed commit is already local. Inspect
   the error and retry the printed push command with that SHA.
-- **Dispatch returned no run ID or the terminal disconnected.** Inspect the
-  Release runs for the candidate SHA before dispatching again.
-- **Before the tag exists** nothing is public. Re-run, or fix the code on `sandbox`, get
-  CI green, advance `develop` and run `just release` again.
+- **Dispatch returned no run ID or the terminal disconnected.** Check Actions
+  for the candidate SHA, then run `just release` again to follow it or finish
+  moving `main`.
+- **Before the tag exists**, rerun failed jobs or fix the code on `sandbox`,
+  get CI green, advance `develop`, and run `just release` again. If an earlier
+  run left a draft for that version, confirm it has stopped and remove the
+  draft after verifying it is still unpublished.
 - **After the tag exists** the release is public. Later jobs (the check of the published
   release, crates.io, PackageCloud) are fixed by re-running.
-- **crates.io after the tag:** if `s3m-core` was published and `s3m` was not, re-run the
-  `Publish to crates.io` job; the already published crate is skipped.
+- **crates.io after the tag.** If only `s3m-core` was published, rerun the
+  **Publish to crates.io** job. It verifies `s3m-core` before publishing
+  `s3m` and checks both checksums against the release archives.
 - **Container image:** re-run the `Container image` job. An `X.Y.Z` image that is
   already in the registry is not rebuilt: the job checks that it holds the released
   binaries, attests it again and moves `X.Y`, `X` and `latest` to it.
 - **PackageCloud** keeps `continue-on-error: true`, so an outage leaves the run green.
   Open the job's log after each release to see that the packages were pushed.
-- **If `just release` stopped before moving `main`**, push it yourself once `develop`'s
-  Test & Build is done: `git push origin <released-sha>:refs/heads/main`.
-- **The guard refuses** when the version is already tagged, below the latest release, when
-  `s3m-core` pin differs, when `develop` does not contain `main`, or when `CI OK` has not
-  passed on the commit.
+- **If `just release` stopped before moving `main`**, run it again while
+  `develop` points to the released SHA. To promote manually, verify that the
+  successful Release run, the public tag, and `develop`'s **CI OK** all match
+  that SHA before running `git push origin <released-sha>:refs/heads/main`.
+- **The guard refuses** a skipped or already tagged version, a mismatched
+  `s3m-core` requirement, missing notes in a tracked changelog, a candidate
+  missing commits from `main`, or a SHA without a passing `develop` CI gate.
+
+Run `just test-release` to exercise bumps, recovery, and publication checks
+with disposable repositories and stub services. The signing fixture uses
+`ssh-keygen`.
 
 ## What a release publishes
 

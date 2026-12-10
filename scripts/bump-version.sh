@@ -8,9 +8,11 @@ case "$kind" in patch|minor|major) ;; *) fail "Choose patch, minor or major." ;;
 cd "$(git rev-parse --show-toplevel)"
 start=$(git rev-parse HEAD)
 check_checkout() {
+    local status
     [[ $(git symbolic-ref --quiet --short HEAD) == sandbox ]] || fail "Run the bump on sandbox."
     [[ $(git rev-parse HEAD) == "$start" ]] || fail "The sandbox commit changed during the bump."
-    [[ -z $(git status --porcelain) ]] || fail "Commit or stash your changes before bumping."
+    status=$(git status --porcelain)
+    [[ -z "$status" ]] || fail "Commit or stash your changes before bumping."
 }
 
 workspace_version() {
@@ -43,13 +45,6 @@ if [[ -n $latest && $version != "$(next_version "$latest")" ]]; then
     fail "The next $kind release after tag $latest is $(next_version "$latest"), got $version."
 fi
 
-IFS= read -r heading < CHANGELOG.md
-dated_heading='^## ([^ ]+) [^ ]+ \([0-9]{4}-[0-9]{2}-[0-9]{2}\)$'
-if [[ $heading != "## $version Unreleased" ]]; then
-    [[ $heading =~ $dated_heading && ${BASH_REMATCH[1]} == "$version" ]] ||
-        fail "Prepare the first CHANGELOG.md section for $version before running the $kind bump."
-fi
-
 echo "Testing the starting version $previous..."
 just test
 check_checkout
@@ -69,27 +64,34 @@ trap 'exit 143' TERM
 git worktree add --quiet --detach "$candidate" "$start"
 (
     cd "$candidate"
+    files=(Cargo.toml Cargo.lock)
+    changelog=$(git ls-tree --name-only HEAD -- CHANGELOG.md)
+    if [[ -n "$changelog" ]]; then
+        bash .github/scripts/changelog.sh release "$version"
+        files+=(CHANGELOG.md)
+    fi
     cargo set-version --workspace --bump "$kind"
     cargo update
     [[ $(workspace_version) == "$version" ]] || fail "Expected workspace version $version."
-    if [[ $heading == "## $version Unreleased" ]]; then
-        awk -v heading="## $version 🔖 ($(date -u +%F))" 'NR == 1 {$0 = heading} {print}' \
-            CHANGELOG.md > "$scratch/changelog"
-        mv "$scratch/changelog" CHANGELOG.md
-    fi
 
     echo "Testing the release candidate $version..."
     just test
     [[ $(workspace_version) == "$version" ]] || fail "The candidate version changed during tests."
-    git add -- Cargo.toml Cargo.lock CHANGELOG.md
-    [[ -z $(git diff --cached --name-only -- . ':(exclude)Cargo.toml' ':(exclude)Cargo.lock' ':(exclude)CHANGELOG.md') &&
-       -z $(git diff --name-only) && -z $(git ls-files --others --exclude-standard) ]] ||
-        fail "Unexpected files changed during the bump."
-    git commit -S -m "Bump version to $version"
+    exclusions=()
+    for file in "${files[@]}"; do
+        [[ -f "$file" && ! -L "$file" ]] || fail "Expected a regular version file: $file."
+        git ls-files --error-unmatch -- "$file" >/dev/null
+        exclusions+=(":(exclude,literal,top)$file")
+    done
+    if [[ -n "$changelog" ]]; then
+        bash .github/scripts/changelog.sh notes "$version" >/dev/null
+    fi
+    status=$(git status --porcelain --untracked-files=normal -- . "${exclusions[@]}")
+    [[ -z "$status" ]] || fail "Unexpected files changed during the bump."
+    git commit -S --only -m "Bump version to $version" -- "${files[@]}"
 )
 sha=$(git -C "$candidate" rev-parse HEAD)
 check_checkout
 git merge --ff-only "$sha"
-echo "Prepared $version on sandbox at $sha."
-git push origin "$sha:refs/heads/sandbox" ||
-    fail "The signed candidate is on sandbox locally. Inspect the push error and retry: git push origin $sha:refs/heads/sandbox"
+printf 'Prepared %s on sandbox at %s. Push the candidate with:\n  git push origin %s:refs/heads/sandbox\n' \
+    "$version" "$sha" "$sha"

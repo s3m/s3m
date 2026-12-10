@@ -127,18 +127,24 @@ coverage:
   firefox target/coverage/html/index.html
   rm -rf *.profraw
 
-# Prepare a signed patch release candidate and push sandbox
+# Prepare a signed patch release candidate on sandbox
 bump:
     @bash scripts/bump-version.sh patch
 
-# Prepare a signed minor release candidate and push sandbox
+# Prepare a signed minor release candidate on sandbox
 bump-minor:
     @bash scripts/bump-version.sh minor
 
-# Prepare a signed major release candidate and push sandbox
+# Prepare a signed major release candidate on sandbox
 bump-major:
     @bash scripts/bump-version.sh major
 
 # Release develop: start the release workflow, follow it, then fast-forward main
 release:
     @bash .github/scripts/release-develop.sh
+
+# Check release tooling using disposable Git repositories and stub services
+test-release:
+    @bash scripts/test-release-bump.sh
+    @bash scripts/test-release-develop.sh
+    @bash scripts/test-release-publish.sh

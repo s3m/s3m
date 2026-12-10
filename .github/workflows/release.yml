@@ -92,14 +92,9 @@ jobs:
             echo "::error::${package}-core is ${core} and ${package} requires ${pin}; both must be ${version}."
             exit 1
           fi
-          if git rev-parse -q --verify "refs/tags/${version}" >/dev/null; then
-            echo "::error::${version} is already tagged; bump the version on sandbox first."
-            exit 1
-          fi
-          latest="$(git tag --list '[0-9]*.[0-9]*.[0-9]*' | sort -V | tail -n 1)"
-          if [[ -n "${latest}" && "$(printf '%s\n%s\n' "${latest}" "${version}" | sort -V | tail -n 1)" != "${version}" ]]; then
-            echo "::error::${version} is below the latest release ${latest}; bump to a higher version."
-            exit 1
+          bash .github/scripts/check-release-version.sh "$version"
+          if [[ -e CHANGELOG.md || -L CHANGELOG.md ]]; then
+            bash .github/scripts/changelog.sh notes "$version" >/dev/null
           fi
           if ! git merge-base --is-ancestor origin/main "${GITHUB_SHA}"; then
             echo "::error::main has commits that develop does not; merge main into develop first."
@@ -229,6 +224,9 @@ jobs:
       PACKAGE: ${{ needs.guard.outputs.package }}
       RUST: ${{ needs.guard.outputs.rust }}
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      crate_checksum: ${{ steps.publish.outputs.crate_checksum }}
+      core_checksum: ${{ steps.publish.outputs.core_checksum }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -263,7 +261,7 @@ jobs:
               echo "${PACKAGE}-${VERSION}-1.aarch64.rpm"
             } | sort
           )"
-          actual="$(ls dist | sort)"
+          actual="$(find dist -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)"
           if [[ "${actual}" != "${expected}" ]]; then
             echo "::error::The built files differ from the expected set."
             diff <(echo "${expected}") <(echo "${actual}") || true
@@ -282,16 +280,20 @@ jobs:
         with:
           subject-path: dist/*
 
-      # The notes are the commit subjects since the previous release (version bumps left
-      # out), so no changelog is kept by hand and every re-run writes the same text.
       - name: Write the release notes
         shell: bash
         run: |
           set -euo pipefail
-          previous="$(git describe --tags --abbrev=0 --match '[0-9]*.[0-9]*.[0-9]*' "${GITHUB_SHA}" 2>/dev/null || true)"
-          range="${GITHUB_SHA}"
-          [[ -z "${previous}" ]] || range="${previous}..${GITHUB_SHA}"
-          changes="$(git log --no-merges --format='- %s (%h)' "${range}" | grep -vE '^- (bump version to|Release) [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+\)$' || true)"
+          previous="$(git tag --merged "${GITHUB_SHA}" --sort=-version:refname |
+            awk -v current="$VERSION" '/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/ && $0 != current && !seen++')"
+          if [[ -e CHANGELOG.md || -L CHANGELOG.md ]]; then
+            changes="$(bash .github/scripts/changelog.sh notes "$VERSION")"
+          else
+            range="${GITHUB_SHA}"
+            [[ -z "${previous}" ]] || range="${previous}..${GITHUB_SHA}"
+            changes="$(git log --no-merges --format='- %s (%h)' "${range}" |
+              awk 'tolower($0) !~ /^- (bump version to|release) [0-9]+\.[0-9]+\.[0-9]+ \([0-9a-f]+\)$/')"
+          fi
           {
             echo "## Changes"
             echo
@@ -312,57 +314,11 @@ jobs:
           } > "${RUNNER_TEMP}/notes.md"
           cat "${RUNNER_TEMP}/notes.md"
 
-      # Assets go on a draft first: publishing creates the tag at the tested commit, and
-      # an immutable release accepts no uploads afterwards. A draft left by a failed run
-      # is replaced; a published release is left alone.
-      - name: Create the release
-        shell: bash
-        run: |
-          set -euo pipefail
-          if state="$(gh release view "${VERSION}" --json isDraft --jq .isDraft 2>/dev/null)"; then
-            if [[ "${state}" == false ]]; then
-              echo "Release ${VERSION} is already published."
-              exit 0
-            fi
-            gh release delete "${VERSION}" --yes
-          fi
-          gh release create "${VERSION}" dist/* \
-            --draft \
-            --target "${GITHUB_SHA}" \
-            --title "${VERSION}" \
-            --notes-file "${RUNNER_TEMP}/notes.md"
-          gh release edit "${VERSION}" --draft=false --latest
+      - name: Publish and verify the GitHub release
+        id: publish
+        run: bash .github/scripts/github-release.sh
 
-      # What a user can download must be exactly what was built, and the tag must sit on the
-      # tested commit. This also runs when a re-run finds the release already published.
-      - name: Check the published release
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag_sha="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${VERSION}" --jq '.object.sha')"
-          if [[ "${tag_sha}" != "${GITHUB_SHA}" ]]; then
-            echo "::error::Tag ${VERSION} points at ${tag_sha}, not at the tested commit ${GITHUB_SHA}."
-            exit 1
-          fi
-          expected="$(ls dist | sort)"
-          actual="$(gh release view "${VERSION}" --json assets --jq '.assets[].name' | sort)"
-          if [[ "${actual}" != "${expected}" ]]; then
-            echo "::error::Release ${VERSION} holds: $(tr '\n' ' ' <<<"${actual}"); expected: $(tr '\n' ' ' <<<"${expected}")."
-            exit 1
-          fi
-          # The bytes too: download what a user would get and compare it with what was built.
-          published="${RUNNER_TEMP}/published"
-          rm -rf "${published}"
-          gh release download "${VERSION}" --dir "${published}"
-          if ! diff <(cd dist && sha256sum -- * | sort -k2) <(cd "${published}" && sha256sum -- * | sort -k2); then
-            echo "::error::The published files differ from the files that were built."
-            exit 1
-          fi
-          echo "Release ${VERSION} is on ${GITHUB_SHA} with $(wc -l <<<"${actual}") files."
-
-  # s3m-core first: the binary crate depends on it, and cargo publish waits until the
-  # index has it. A crate version crates.io already has is skipped, so a re-run after a
-  # partial publish finishes the rest.
+  # s3m-core is published first because the CLI crate depends on it.
   publish:
     name: Publish to crates.io
     runs-on: ubuntu-latest
@@ -375,6 +331,8 @@ jobs:
     env:
       VERSION: ${{ needs.guard.outputs.version }}
       PACKAGE: ${{ needs.guard.outputs.package }}
+      CRATE_CHECKSUM: ${{ needs.release.outputs.crate_checksum }}
+      CORE_CHECKSUM: ${{ needs.release.outputs.core_checksum }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -394,30 +352,39 @@ jobs:
         run: |
           set -euo pipefail
           publish() {
-            crate="$1"
-            code="$(curl -s -A "${PACKAGE}-release" -o /dev/null -w '%{http_code}' \
-              "https://crates.io/api/v1/crates/${crate}/${VERSION}" || echo 000)"
-            if [[ "${code}" == 200 ]]; then
-              echo "${crate} ${VERSION} is already on crates.io."
-              return 0
-            fi
-            echo "Publishing ${crate} ${VERSION} (crates.io lookup answered ${code})."
-            # The crate job already built and verified this exact checkout.
-            if out="$(cargo publish -p "${crate}" --locked --no-verify 2>&1)"; then
-              printf '%s\n' "${out}"
-            else
-              printf '%s\n' "${out}"
-              # The lookup can fail while the upload already happened: tolerate only that.
-              if printf '%s' "${out}" | grep -qiE 'already (uploaded|exists)'; then
-                echo "${crate} ${VERSION} was already uploaded."
-              else
-                echo "::error::Publishing ${crate} ${VERSION} failed."
+            local crate=$1 expected=$2 held attempt packaged
+            [[ "$expected" =~ ^[0-9a-f]{64}$ ]] || {
+              echo "::error::Missing build checksum for $crate."
+              return 1
+            }
+            held="$(bash .github/scripts/crates-io-checksum.sh "$crate" "$VERSION")"
+            if [[ "$held" == absent ]]; then
+              # Cargo repackages at upload time. Verify that the per-crate packaging
+              # matches the archive built for the release before uploading it.
+              cargo package -p "$crate" --locked --no-verify
+              packaged="$(sha256sum -- "target/package/$crate-$VERSION.crate" | cut -d ' ' -f 1)"
+              if [[ "$packaged" != "$expected" ]]; then
+                echo "::error::The local package for $crate $VERSION differs from the release archive."
                 return 1
               fi
+              # Confirm the checksum even if a concurrent upload beat this one.
+              cargo publish -p "$crate" --locked --no-verify || true
+              for attempt in {1..10}; do
+                if held="$(bash .github/scripts/crates-io-checksum.sh "$crate" "$VERSION")" &&
+                   [[ "$held" != absent ]]; then
+                  break
+                fi
+                if (( attempt < 10 )); then sleep 6; fi
+              done
             fi
+            if [[ "$held" != "$expected" ]]; then
+              echo "::error::The crates.io checksum for $crate $VERSION is missing or differs from the build."
+              return 1
+            fi
+            echo "Verified the crates.io checksum for $crate $VERSION."
           }
-          publish "${PACKAGE}-core"
-          publish "${PACKAGE}"
+          publish "$PACKAGE-core" "$CORE_CHECKSUM"
+          publish "$PACKAGE" "$CRATE_CHECKSUM"
 
   # ghcr.io/s3m/s3m: a multi-arch image (linux/amd64, linux/arm64) holding the musl binaries
   # of this release, byte for byte, so a consumer can cross-check them against SHA256SUMS.
