@@ -100,10 +100,7 @@ pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
         return Ok(true);
     }
     // Looked at without making it: a listing does not write a state.
-    let recorded = db
-        .tree_names()
-        .iter()
-        .any(|name| name == super::db::DB_COMPLETED.as_bytes());
+    let recorded = has_tree(db, super::db::DB_COMPLETED);
     if recorded && db.open_tree(super::db::DB_COMPLETED)?.get(key)? == Some(upload_id) {
         return Ok(false);
     }
@@ -117,6 +114,11 @@ pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
     }
     let etag = db.get(format!("etag {key}"))?;
     Ok(etag.is_none_or(|etag| !is_multipart_etag(&etag)))
+}
+
+/// Whether `db` has the tree `name`, looked at without making it.
+pub(crate) fn has_tree(db: &sled::Db, name: &str) -> bool {
+    db.tree_names().iter().any(|tree| tree == name.as_bytes())
 }
 
 /// Whether `etag` is one a multipart completion gives: the hex MD5 of the parts'

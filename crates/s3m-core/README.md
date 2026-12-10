@@ -223,10 +223,18 @@ upload of another route is looked up with `ListParts` before a part is sent;
 names another upload, and a lookup that may be answered otherwise when it is
 sent again (`s3::Error::may_change`) is a plain error. `upload_multipart`
 refuses a `Db` saved for another key than the request's (`Db::saved_key`)
-before it sends anything. `upload` refuses a `Db` saved for another key too, and records that
-the multipart upload saved in its `Db` is replaced before the PUT is sent
-(`Db::mark_replaced`), taking it back when the server refuses the PUT
-(`Db::clear_abort_pending`). A multipart completion is recorded with its upload id
+before it sends anything. `upload` refuses a `Db` saved for another key too, and, in a `Db` of
+the client's own route, records that the multipart upload saved there is replaced
+before the PUT is sent (`Db::mark_replaced`), taking it back when the server
+refuses the PUT or the request surely never left (`Db::clear_abort_pending`,
+`s3::Error::nothing_sent`); in a `Db` of another route it records nothing, its
+`ETag` included. The single PUTs of one `Db` (and of its clones) go one after the
+other. An upload the server will not abort can be retired from a `Db`
+(`Db::retire_upload`, in the tree `stream::db::DB_RETIRED`): it is never resumed,
+the state is not cleaned, and `Db::retired_uploads` and `Db::forget_retired` are
+for the caller that aborts it later. `s3::ApiError::is_transient` is the
+classification a single PUT is sent again for, which `s3::Error::may_change`
+shares. A multipart completion is recorded with its upload id
 (`Db::save_completion`, in the tree `stream::db::DB_COMPLETED`), and
 `Db::may_be_open` says whether the upload saved in a `Db` may still be open. A
 single PUT of 0.24.0 did not abort the multipart upload it replaced, and 0.25.0

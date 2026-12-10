@@ -21,6 +21,10 @@ pub const DB_UPLOADED: &str = "uploaded parts";
 /// The upload id of each multipart upload this client completed, by the key it is
 /// saved under: a tree of its own, which releases before 0.27.0 do not read.
 pub const DB_COMPLETED: &str = "completed uploads";
+/// Multipart uploads retired from a state, by upload id, each with the key of the state
+/// it was saved under: uploads to abort that the server would not abort when asked.
+/// They are never resumed; they stay on record until an abort succeeds (#117).
+pub const DB_RETIRED: &str = "retired uploads";
 
 /// How long to wait for the state lock before reporting it as held: sled can keep
 /// the lock for a moment after a handle to the same state is dropped in this
@@ -586,6 +590,56 @@ impl Db {
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Retire the multipart upload saved here: it is to be aborted, and the server would
+    /// not abort it now. Its id goes on record apart ([`DB_RETIRED`]) before it leaves
+    /// this state, so it is never resumed and never forgotten, and the file can go in a
+    /// new upload. Returns the id retired, if any.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be updated.
+    pub fn retire_upload(&self) -> Result<Option<String>> {
+        let Some(upload_id) = self.upload_id()? else {
+            return Ok(None);
+        };
+        self.storage
+            .open_tree(DB_RETIRED)?
+            .insert(upload_id.as_bytes(), self.key.as_bytes())?;
+        self.flush()?;
+        self.forget_multipart_upload()?;
+        Ok(Some(upload_id))
+    }
+
+    /// The multipart uploads retired from this state ([`Db::retire_upload`]), still to
+    /// be aborted.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be read.
+    pub fn retired_uploads(&self) -> Result<Vec<String>> {
+        if !super::legacy::has_tree(&self.storage, DB_RETIRED) {
+            return Ok(Vec::new());
+        }
+        let mut retired = Vec::new();
+        for entry in &self.storage.open_tree(DB_RETIRED)? {
+            let (upload_id, key) = entry?;
+            if key == self.key.as_bytes() {
+                retired.push(String::from_utf8(upload_id.to_vec())?);
+            }
+        }
+        Ok(retired)
+    }
+
+    /// Take a retired upload off record: it was aborted, or the server no longer has it.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be updated.
+    pub fn forget_retired(&self, upload_id: &str) -> Result<()> {
+        self.storage
+            .open_tree(DB_RETIRED)?
+            .remove(upload_id.as_bytes())?;
+        self.flush()?;
+        Ok(())
     }
 
     /// Take back [`Db::mark_abort_pending`]: the upload is not to be aborted.

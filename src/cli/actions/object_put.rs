@@ -29,6 +29,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg_attr(test, derive(Clone))]
 struct PutObjectRequest {
     acl: Option<String>,
     meta: Option<BTreeMap<String, String>>,
@@ -273,6 +274,10 @@ async fn handle_standard_file_upload(
 
     maybe_write_stream_metadata(s3, &request, &local_file, &db, &blake3_checksum, part_size)?;
 
+    if db.is_own(s3) {
+        abort_retired_uploads(s3, &request.host, &request.key, &db).await?;
+    }
+
     // A multipart upload of this client's that may still be open beside a stored
     // object (an earlier release did not abort the upload a single PUT replaced, or a
     // completion stopped half way) is to be aborted, never forgotten (#117).
@@ -297,13 +302,19 @@ async fn handle_standard_file_upload(
         // The upload an earlier one replaced is aborted, never completed with what it
         // was created with (here it is the client's own: `state_for`).
         if db.abort_pending()? {
-            abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
-            if db.abort_pending()? {
-                return Err(anyhow!(
-                    "the multipart upload that an earlier upload of this file replaced could \
-                     not be aborted, so no new one was started: abort it (the command is \
-                     above), then run the upload again"
-                ));
+            match abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await {
+                Aborted::Done => {}
+                Aborted::MayChange => {
+                    return Err(anyhow!(
+                        "the multipart upload that an earlier upload of this file replaced \
+                         could not be aborted, so no new one was started: run the upload \
+                         again"
+                    ));
+                }
+                // Refused: retired, on record apart, and the file goes in a new upload.
+                Aborted::Refused => {
+                    db.retire_upload()?;
+                }
             }
         }
         warn_if_resume_keeps_another_checksum(&db, requested_checksum.as_deref())?;
@@ -441,22 +452,37 @@ impl InParts<'_> {
     }
 }
 
-async fn abort_replaced_multipart_upload(s3: &S3, host: &str, key: &str, db: &Db) {
+/// What came of the abort of a replaced multipart upload.
+enum Aborted {
+    /// Aborted, gone, or nothing to abort here.
+    Done,
+    /// Not aborted, by an answer that may change: the next run asks again.
+    MayChange,
+    /// Not aborted: the server refuses.
+    Refused,
+}
+
+async fn abort_replaced_multipart_upload(s3: &S3, host: &str, key: &str, db: &Db) -> Aborted {
     // Only an upload this client started is aborted (#115): another one may still be
     // open where it was started, and an answer from here says nothing of it.
     if !db.is_own(s3) {
-        return;
+        return Aborted::Done;
     }
     let upload_id = match db.upload_id() {
         Ok(Some(upload_id)) => upload_id,
-        Ok(None) => return,
+        Ok(None) => return Aborted::Done,
         Err(error) => {
             eprintln!("warning: could not read the previous multipart upload id ({error})");
-            return;
+            return Aborted::MayChange;
         }
     };
     let abort = actions::AbortMultipartUpload::new(key, &upload_id);
     if let Err(error) = abort.request_if_open(s3).await {
+        let outcome = if error.may_change() {
+            Aborted::MayChange
+        } else {
+            Aborted::Refused
+        };
         let command = abort.command(host, s3.bucket().unwrap_or_default());
         // The object is stored, but the multipart upload stays open. The mark keeps the
         // state from counting as complete (`streams clean` keeps it), and the next run
@@ -468,11 +494,34 @@ async fn abort_replaced_multipart_upload(s3: &S3, host: &str, key: &str, db: &Db
         eprintln!(
             "warning: could not abort the previous multipart upload ({error}); {kept}. Abort it with `{command}`"
         );
-    } else if let Err(error) = db.forget_multipart_upload() {
+        return outcome;
+    }
+    if let Err(error) = db.forget_multipart_upload() {
         eprintln!(
             "warning: could not clear the state of aborted multipart upload {upload_id} ({error})"
         );
     }
+    Aborted::Done
+}
+
+/// Abort the multipart uploads retired from this state ([`Db::retire_upload`]); each
+/// one aborted, or gone, is taken off record, and one the server still refuses stays,
+/// said with the command that aborts it. Nothing here stops the run.
+async fn abort_retired_uploads(s3: &S3, host: &str, key: &str, db: &Db) -> Result<()> {
+    for upload_id in db.retired_uploads()? {
+        let abort = actions::AbortMultipartUpload::new(key, &upload_id);
+        match abort.request_if_open(s3).await {
+            Ok(()) => db.forget_retired(&upload_id)?,
+            Err(error) => {
+                let command = abort.command(host, s3.bucket().unwrap_or_default());
+                eprintln!(
+                    "warning: could not abort multipart upload {upload_id}, retired by an \
+                     earlier run ({error}); it stays on record. Abort it with `{command}`"
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Abort a multipart upload of the client's own that is only presumed open: a state of
@@ -492,13 +541,16 @@ async fn abort_presumed_open(s3: &S3, host: &str, key: &str, db: &Db) -> Result<
             "could not abort multipart upload {upload_id}, which an earlier release left \
              open ({error}): nothing was uploaded; run the upload again"
         )),
+        // Refused: retired, so that it is never resumed, and kept on record until an
+        // abort succeeds; the file is uploaded as usual.
         Err(error) => {
             let command = abort.command(host, s3.bucket().unwrap_or_default());
             eprintln!(
                 "warning: could not abort multipart upload {upload_id}, which an earlier \
-                 release may have left open ({error}). If it is open, abort it with \
-                 `{command}`"
+                 release may have left open ({error}); it is kept on record and the next \
+                 run asks again. Abort it with `{command}`"
             );
+            db.retire_upload()?;
             Ok(())
         }
     }
@@ -1198,6 +1250,7 @@ mod tests {
                 .create_async()
                 .await;
             let mtime = local_file.mtime;
+            let again = request.clone();
             let result = super::handle_standard_file_upload(
                 &s3,
                 request,
@@ -1209,9 +1262,54 @@ mod tests {
             abort.assert_async().await;
             head.assert_async().await;
             let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
-            assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+            // Refused: retired, never to be resumed, and kept on record to be aborted.
+            let (saved, retired) = if goes_on {
+                (None, vec!["upload-1".to_string()])
+            } else {
+                (Some("upload-1"), Vec::new())
+            };
+            assert_eq!(db.upload_id().unwrap().as_deref(), saved, "{status}");
+            assert_eq!(db.retired_uploads().unwrap(), retired, "{status}");
             assert_eq!(db.cached_etag().unwrap().as_deref(), Some(etag));
             assert!(!db.abort_pending().unwrap());
+            drop(db);
+            if !goes_on {
+                continue;
+            }
+
+            // The next run asks again: one it aborts, or that is gone, leaves the record;
+            // one still refused stays.
+            for (status, stays) in [(403, true), (404, false)] {
+                server.reset();
+                let abort = server
+                    .mock("DELETE", "/bucket/key")
+                    .match_query(mockito::Matcher::UrlEncoded(
+                        "uploadId".into(),
+                        "upload-1".into(),
+                    ))
+                    .with_status(status)
+                    .with_body("<Error><Code>NoSuchUpload</Code><Message>no</Message></Error>")
+                    .expect(1)
+                    .create_async()
+                    .await;
+                let _head = server
+                    .mock("HEAD", "/bucket/key")
+                    .with_header("etag", etag)
+                    .create_async()
+                    .await;
+                let local_file = again.load_local_file().unwrap();
+                super::handle_standard_file_upload(
+                    &s3,
+                    again.clone(),
+                    super::GlobalArgs::new(),
+                    local_file,
+                )
+                .await
+                .unwrap();
+                abort.assert_async().await;
+                let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+                assert_eq!(db.retired_uploads().unwrap().is_empty(), !stays, "{status}");
+            }
         }
     }
 
@@ -1223,7 +1321,9 @@ mod tests {
     #[tokio::test]
     async fn an_upload_whose_abort_is_pending_is_never_completed() {
         use mockito::Matcher;
-        for own in [true, false] {
+        // A refused abort retires the upload: it is kept on record apart, to be aborted
+        // by a later run, and the file goes in a new upload all the same.
+        for (own, refused) in [(true, false), (true, true), (false, false)] {
             let mut server = Server::new_async().await;
             let s3 = mock_s3(&server.url());
             let dir = TempDir::new().unwrap();
@@ -1242,6 +1342,7 @@ mod tests {
             replaced.save_etag("\"stored\"").unwrap();
             replaced.mark_abort_pending().unwrap();
             drop(replaced);
+            let mtime = local_file.mtime;
             // Only the client's own ETag is checked: another's stays with its state.
             let head = server
                 .mock("HEAD", "/bucket/key")
@@ -1252,7 +1353,8 @@ mod tests {
             let abort = server
                 .mock("DELETE", "/bucket/key")
                 .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
-                .with_status(204)
+                .with_status(if refused { 403 } else { 204 })
+                .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
                 .expect(usize::from(own))
                 .create_async()
                 .await;
@@ -1286,6 +1388,10 @@ mod tests {
                 assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
                 assert_eq!(db.cached_etag().unwrap().as_deref(), Some("\"stored\""));
                 assert!(db.abort_pending().unwrap());
+            } else if refused {
+                let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+                assert_eq!(db.retired_uploads().unwrap(), ["upload-1"]);
+                assert!(!db.abort_pending().unwrap());
             }
         }
     }

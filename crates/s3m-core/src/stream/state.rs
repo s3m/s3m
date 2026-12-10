@@ -376,8 +376,13 @@ pub(super) fn read_record(db: &sled::Db, key: &str) -> Result<Option<String>> {
 }
 
 /// Whether the state keeps the only record of an upload that may still be open on its
-/// server ([`legacy::may_be_open`]).
+/// server ([`legacy::may_be_open`]), or of one retired from it and not yet aborted.
 fn has_upload_id(db: &sled::Db) -> Result<bool> {
+    if legacy::has_tree(db, crate::stream::db::DB_RETIRED)
+        && !db.open_tree(crate::stream::db::DB_RETIRED)?.is_empty()
+    {
+        return Ok(true);
+    }
     for key in db.iter().keys() {
         let key = key?;
         let key = std::str::from_utf8(&key)?;
@@ -614,6 +619,27 @@ mod tests {
         assert!(!has_upload_id(db.db()).unwrap());
         db.mark_abort_pending().unwrap();
         assert!(has_upload_id(db.db()).unwrap());
+    }
+
+    /// A retired upload is kept on record, so a state with one is not cleaned, until an
+    /// abort takes it off; it is of its own key alone (#117).
+    #[test]
+    fn a_retired_upload_keeps_its_state() {
+        let dir = tempdir().unwrap();
+        let (db, _) = fixture_db(false, "retired", dir.path());
+        db.save_upload_id("uid").unwrap();
+        db.save_etag("\"d41d8cd98f00b204e9800998ecf8427e-2\"")
+            .unwrap();
+        assert!(!has_upload_id(db.db()).unwrap());
+        assert_eq!(db.retired_uploads().unwrap(), Vec::<String>::new());
+        assert_eq!(db.retire_upload().unwrap().as_deref(), Some("uid"));
+        assert_eq!(db.upload_id().unwrap(), None);
+        assert_eq!(db.retire_upload().unwrap(), None);
+        assert!(has_upload_id(db.db()).unwrap());
+        assert_eq!(db.retired_uploads().unwrap(), ["uid"]);
+        db.forget_retired("uid").unwrap();
+        assert!(!has_upload_id(db.db()).unwrap());
+        assert_eq!(db.retired_uploads().unwrap(), Vec::<String>::new());
     }
 
     /// A completion this client recorded is not an open upload, whatever its `ETag`
