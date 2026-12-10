@@ -9,12 +9,12 @@ use crate::{
     stream::{
         FileStreamUpload, StreamAbortFailed,
         db::Db,
-        state::{StreamMetadata, StreamMode, write_metadata},
+        state::{StreamMetadata, StreamMode, load_metadata, write_metadata},
         upload_compressed::stream_compressed,
         upload_compressed_encrypted::stream_compressed_encrypted,
         upload_default::{UploadRequest, upload},
         upload_encrypted::stream_encrypted,
-        upload_multipart::{MultipartUploadRequest, upload_multipart},
+        upload_multipart::{MultipartUploadRequest, UploadKept, upload_multipart},
         upload_stdin::stream_stdin,
         upload_stdin_compressed::stream_stdin_compressed,
         upload_stdin_compressed_encrypted::stream_stdin_compressed_encrypted,
@@ -262,32 +262,16 @@ async fn handle_standard_file_upload(
         &request.s3m_dir,
     )
     .context("could not open upload state")?;
-    // A single PUT has no parts to resume: it never takes up a saved upload this
-    // client cannot tell is its own (#115), which stays as it is for the host it
-    // was started with, and goes in the state of its own route.
-    let db = if local_file.size <= part_size && !db.is_own(s3) {
-        // Let go of it first: another client may be waiting to open it.
-        drop(db);
-        Db::own(
-            s3,
-            &request.key,
-            &blake3_checksum,
-            local_file.mtime,
-            &request.s3m_dir,
-        )
-        .context("could not open upload state")?
-    } else {
-        db
-    };
-
-    maybe_write_stream_metadata(
+    let db = state_for(
+        s3,
         &request,
-        s3.bucket().unwrap_or_default(),
         &local_file,
-        &db,
         &blake3_checksum,
-        part_size,
+        db,
+        local_file.size > part_size,
     )?;
+
+    maybe_write_stream_metadata(s3, &request, &local_file, &db, &blake3_checksum, part_size)?;
 
     if let Some(etag) = cached_upload_still_current(s3, &request.key, &db).await? {
         // The object is current, but the multipart upload it replaced may still be
@@ -303,26 +287,28 @@ async fn handle_standard_file_upload(
     log::debug!("additional checksum: {additional_checksum:#?}");
 
     if local_file.size > part_size {
+        // The upload an earlier one replaced is aborted, never completed with what it
+        // was created with (here it is the client's own: `state_for`).
+        if db.abort_pending()? {
+            abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
+            if db.abort_pending()? {
+                return Err(anyhow!(
+                    "the multipart upload that an earlier upload of this file replaced could \
+                     not be aborted, so no new one was started; run the upload again"
+                ));
+            }
+        }
         warn_if_resume_keeps_another_checksum(&db, requested_checksum.as_deref())?;
-        let etag = upload_multipart(MultipartUploadRequest {
+        let upload = InParts {
             s3,
-            key: &request.key,
-            file: &local_file.path,
-            file_size: local_file.size,
-            file_mtime: Some(local_file.mtime),
-            chunk_size: part_size,
-            sdb: &db,
-            acl: request.acl,
-            meta: request.meta,
-            quiet: request.quiet,
+            request: &request,
+            local_file: &local_file,
+            checksum: &blake3_checksum,
+            part_size,
             additional_checksum,
-            max_requests: request.number,
             globals,
-        })
-        .await
-        .context("multipart upload failed")?;
-
-        return Ok(etag);
+        };
+        return upload.run(db).await;
     }
 
     let etag = upload(UploadRequest {
@@ -344,6 +330,108 @@ async fn handle_standard_file_upload(
     abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
 
     Ok(etag)
+}
+
+/// The state an upload goes in: the one [`Db::new`] gives, unless that is not the
+/// client's own (#115) and this upload does not resume it. A single PUT has no parts
+/// to resume, and an upload whose abort is pending is never resumed: they go in the
+/// state of the client's own route, and leave the other as it is for the host it was
+/// started with.
+fn state_for(
+    s3: &S3,
+    request: &PutObjectRequest,
+    local_file: &LocalFile,
+    checksum: &str,
+    db: Db,
+    multipart: bool,
+) -> Result<Db> {
+    let pending = db.abort_pending()?;
+    if db.is_own(s3) || (multipart && !pending) {
+        return Ok(db);
+    }
+    // The object an upload stored, where the upload it replaced is to be aborted: its
+    // ETag goes with it, so a current object is still not uploaded again.
+    let stored = if pending { db.cached_etag()? } else { None };
+    // Let go of it first: another client may be waiting to open it.
+    drop(db);
+    let own = Db::own(
+        s3,
+        &request.key,
+        checksum,
+        local_file.mtime,
+        &request.s3m_dir,
+    )
+    .context("could not open upload state")?;
+    if let Some(etag) = stored
+        && own.cached_etag()?.is_none()
+        && own.upload_id()?.is_none()
+    {
+        own.save_etag(&etag)?;
+    }
+    Ok(own)
+}
+
+/// A file uploaded in parts.
+struct InParts<'a> {
+    s3: &'a S3,
+    request: &'a PutObjectRequest,
+    local_file: &'a LocalFile,
+    checksum: &'a str,
+    part_size: u64,
+    additional_checksum: Option<Checksum>,
+    globals: GlobalArgs,
+}
+
+impl InParts<'_> {
+    /// Upload in the state `db`. A saved upload this client cannot tell is its own,
+    /// and that the server does not have, is left as it is ([`UploadKept`]): the file
+    /// is uploaded again in the state of the client's own route, once.
+    async fn run(&self, db: Db) -> Result<String> {
+        match self.attempt(&db).await {
+            Err(error) if error.is::<UploadKept>() && !db.is_own(self.s3) => {
+                log::warn!("{error}");
+                drop(db);
+                let own = Db::own(
+                    self.s3,
+                    &self.request.key,
+                    self.checksum,
+                    self.local_file.mtime,
+                    &self.request.s3m_dir,
+                )
+                .context("could not open upload state")?;
+                maybe_write_stream_metadata(
+                    self.s3,
+                    self.request,
+                    self.local_file,
+                    &own,
+                    self.checksum,
+                    self.part_size,
+                )?;
+                self.attempt(&own).await
+            }
+            result => result,
+        }
+        .context("multipart upload failed")
+    }
+
+    async fn attempt(&self, db: &Db) -> Result<String> {
+        upload_multipart(MultipartUploadRequest {
+            s3: self.s3,
+            key: &self.request.key,
+            file: &self.local_file.path,
+            file_size: self.local_file.size,
+            file_mtime: Some(self.local_file.mtime),
+            chunk_size: self.part_size,
+            sdb: db,
+            acl: self.request.acl.clone(),
+            meta: self.request.meta.clone(),
+            quiet: self.request.quiet,
+            additional_checksum: self.additional_checksum.clone(),
+            max_requests: self.request.number,
+            globals: self.globals.clone(),
+        })
+        .await
+    }
 }
 
 async fn abort_replaced_multipart_upload(s3: &S3, host: &str, key: &str, db: &Db) {
@@ -427,8 +515,8 @@ fn same_etag(a: &str, b: &str) -> bool {
 }
 
 fn maybe_write_stream_metadata(
+    s3: &S3,
     request: &PutObjectRequest,
-    bucket: &str,
     local_file: &LocalFile,
     db: &Db,
     blake3_checksum: &str,
@@ -439,12 +527,29 @@ fn maybe_write_stream_metadata(
         .file_name()
         .and_then(|id| id.to_str())
         .context("invalid stream state directory name")?;
-    // A single PUT has no parts to resume. A pre-v2 directory (named by the file's
-    // hash) keeps the metadata it has: what this client wrote there would name it as
-    // the one that started the upload, which only that metadata can tell (#115).
-    if local_file.size <= part_size || id == blake3_checksum {
+    // A single PUT has no parts to resume.
+    if local_file.size <= part_size {
         return Ok(());
     }
+    // A pre-v2 directory (named by the file's hash) keeps the metadata it has: what
+    // this client wrote there would name it as the one that started the upload,
+    // which only that metadata can tell (#115). Where it does name this client, the
+    // file is now where it was read from, for `streams resume`.
+    if id == blake3_checksum {
+        if !db.is_own(s3) {
+            return Ok(());
+        }
+        let mut metadata =
+            load_metadata(db.path()).context("could not read stream state metadata")?;
+        metadata.source_path.clone_from(&local_file.path);
+        metadata.updated_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .ok()
+            .map(|duration| duration.as_secs());
+        return write_metadata(&request.s3m_dir, &metadata)
+            .context("could not write stream state metadata");
+    }
+    let bucket = s3.bucket().unwrap_or_default();
 
     let created_at = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -659,7 +764,6 @@ mod tests {
         unexpected.assert_async().await;
     }
 
-    /// A state db that already holds a completed multipart upload of this file to `key`.
     /// A source of `size` bytes in `dir`, and a pre-v2 state of it that a 0.24.0 client
     /// with the same keys, without a bucket of its own, left: the upload `upload-1` with
     /// one part pending and no metadata. A client with a bucket cannot tell it is its own.
@@ -704,7 +808,7 @@ mod tests {
         let key = format!("{} key {}", &s3.hash()[..8], local_file.mtime);
         let db = Db::open_existing(&legacy, key.clone()).unwrap();
         db.save_upload_id("upload-1").unwrap();
-        db.create_part(1, 0, 10, None).unwrap();
+        db.create_part(1, 0, 5 * 1024 * 1024, None).unwrap();
         db.flush().unwrap();
         (request, local_file, legacy, key)
     }
@@ -784,45 +888,236 @@ mod tests {
         assert!(db.abort_pending().unwrap());
     }
 
-    /// An upload this client cannot tell is its own, resumed and answered `NoSuchUpload`
-    /// from here, keeps its saved state (#115): the CLI writes no metadata in its
-    /// directory that would name this client as the one that started it.
+    /// A new multipart upload `upload-2` of a 5 MiB + 1 byte file at `key`: its
+    /// creation, its two parts and its completion, each expected once (or twice).
+    async fn serve_new_upload(server: &mut mockito::ServerGuard) -> Vec<mockito::Mock> {
+        use mockito::Matcher;
+        let new = Matcher::UrlEncoded("uploadId".into(), "upload-2".into());
+        vec![
+            server
+                .mock("POST", "/bucket/key")
+                .match_query(Matcher::Regex("^uploads".into()))
+                .with_body(
+                    "<InitiateMultipartUploadResult><Bucket>bucket</Bucket><Key>key</Key>\
+                     <UploadId>upload-2</UploadId></InitiateMultipartUploadResult>",
+                )
+                .expect(1)
+                .create_async()
+                .await,
+            server
+                .mock("PUT", "/bucket/key")
+                .match_query(new.clone())
+                .with_header("etag", "\"part\"")
+                .expect(2)
+                .create_async()
+                .await,
+            server
+                .mock("POST", "/bucket/key")
+                .match_query(new)
+                .with_body(
+                    "<CompleteMultipartUploadResult><Location>here</Location>\
+                     <Bucket>bucket</Bucket><Key>key</Key><ETag>\"new-2\"</ETag>\
+                     </CompleteMultipartUploadResult>",
+                )
+                .expect(1)
+                .create_async()
+                .await,
+        ]
+    }
+
+    /// Nothing goes to `upload-1`, and nothing is aborted.
+    async fn untouched(server: &mut mockito::ServerGuard) -> Vec<mockito::Mock> {
+        use mockito::Matcher;
+        vec![
+            server
+                .mock("PUT", "/bucket/key")
+                .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+                .expect(0)
+                .create_async()
+                .await,
+            server
+                .mock("DELETE", Matcher::Any)
+                .match_query(Matcher::Any)
+                .expect(0)
+                .create_async()
+                .await,
+        ]
+    }
+
+    /// An upload this client cannot tell is its own, that the server says it does not
+    /// have, keeps its saved state (#115) and has nothing sent to it (#116); the file
+    /// is uploaded in the state of the client's own route, which the next run takes.
     #[tokio::test]
-    async fn a_resume_answered_no_such_upload_keeps_an_upload_it_cannot_tell_is_its_own() {
+    async fn an_upload_gone_from_here_that_is_not_its_own_is_left_for_a_new_one() {
         let mut server = Server::new_async().await;
         let s3 = mock_s3(&server.url());
         let dir = TempDir::new().unwrap();
         let (request, local_file, legacy, key) =
             unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
-        let gone = "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>NoSuchUpload</Code>\
-                    <Message>gone</Message></Error>";
-        let mut answers = Vec::new();
-        for method in ["GET", "PUT", "POST"] {
-            answers.push(
-                server
-                    .mock(method, mockito::Matcher::Any)
-                    .match_query(mockito::Matcher::Any)
-                    .with_status(404)
-                    .with_header("content-type", "application/xml")
-                    .with_body(gone)
-                    .create_async()
-                    .await,
-            );
-        }
-        let abort = server
-            .mock("DELETE", mockito::Matcher::Any)
-            .match_query(mockito::Matcher::Any)
-            .expect(0)
+        let lookup = server
+            .mock("GET", "/bucket/key")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "uploadId".into(),
+                "upload-1".into(),
+            ))
+            .with_status(404)
+            .with_body(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>NoSuchUpload</Code>\
+                 <Message>gone</Message></Error>",
+            )
+            .expect(1)
             .create_async()
             .await;
+        let mut expected = serve_new_upload(&mut server).await;
+        expected.extend(untouched(&mut server).await);
+        let (mtime, path) = (local_file.mtime, local_file.path.clone());
+        let report =
+            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+                .await
+                .unwrap();
+        assert!(report.contains("new-2"), "{report}");
+        lookup.assert_async().await;
+        for mock in expected {
+            mock.assert_async().await;
+        }
+        kept(&legacy, key);
+        let checksum = super::blake3_checksum(&path, true).unwrap();
+        let own = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+        assert_eq!(own.cached_etag().unwrap().as_deref(), Some("\"new-2\""));
+        drop(own);
+        let next = Db::new(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+        assert!(next.is_own(&s3));
+    }
+
+    /// A multipart upload whose abort is pending was replaced by another upload of
+    /// the file: when the object that upload stored is gone, the file is uploaded
+    /// again in a new multipart upload, never by completing the replaced one. The
+    /// client's own is aborted first; one it cannot tell is its own is left as it is
+    /// (#115), with its `ETag` and its pending abort.
+    #[tokio::test]
+    async fn an_upload_whose_abort_is_pending_is_never_completed() {
+        use mockito::Matcher;
+        for own in [true, false] {
+            let mut server = Server::new_async().await;
+            let s3 = mock_s3(&server.url());
+            let dir = TempDir::new().unwrap();
+            let (request, local_file, legacy, key) =
+                unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+            let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+            let replaced = if own {
+                std::fs::remove_dir_all(&legacy).unwrap();
+                let db = Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap();
+                db.save_upload_id("upload-1").unwrap();
+                db.create_part(1, 0, 5 * 1024 * 1024, None).unwrap();
+                db
+            } else {
+                Db::open_existing(&legacy, key.clone()).unwrap()
+            };
+            replaced.save_etag("\"stored\"").unwrap();
+            replaced.mark_abort_pending().unwrap();
+            drop(replaced);
+            let head = server
+                .mock("HEAD", "/bucket/key")
+                .with_status(404)
+                .expect_at_least(1)
+                .create_async()
+                .await;
+            let abort = server
+                .mock("DELETE", "/bucket/key")
+                .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+                .with_status(204)
+                .expect(usize::from(own))
+                .create_async()
+                .await;
+            let parts = server
+                .mock("PUT", "/bucket/key")
+                .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+                .expect(0)
+                .create_async()
+                .await;
+            let completion = server
+                .mock("POST", "/bucket/key")
+                .match_query(Matcher::UrlEncoded("uploadId".into(), "upload-1".into()))
+                .expect(0)
+                .create_async()
+                .await;
+            let expected = serve_new_upload(&mut server).await;
+            let report = super::handle_standard_file_upload(
+                &s3,
+                request,
+                super::GlobalArgs::new(),
+                local_file,
+            )
+            .await
+            .unwrap();
+            assert!(report.contains("new-2"), "own={own}: {report}");
+            for mock in [head, abort, parts, completion].into_iter().chain(expected) {
+                mock.assert_async().await;
+            }
+            if !own {
+                let db = Db::open_existing(&legacy, key).unwrap();
+                assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+                assert_eq!(db.cached_etag().unwrap().as_deref(), Some("\"stored\""));
+                assert!(db.abort_pending().unwrap());
+            }
+        }
+    }
+
+    /// Where the metadata of a pre-v2 state names this client, the file is recorded
+    /// where it is now read from, for `streams resume`; the rest of it is kept.
+    #[tokio::test]
+    async fn a_moved_file_of_its_own_pre_v2_upload_is_recorded_where_it_is() {
+        use crate::stream::state::{StreamMetadata, StreamMode, load_metadata, write_metadata};
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, key) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        let id = legacy.file_name().unwrap().to_str().unwrap().to_owned();
+        let before = StreamMetadata {
+            version: 1,
+            id: id.clone(),
+            host: "s3".into(),
+            bucket: "bucket".into(),
+            key: "key".into(),
+            source_path: dir.path().join("where-it-was.bin"),
+            checksum: id,
+            file_size: local_file.size,
+            file_mtime: local_file.mtime,
+            part_size: 5 * 1024 * 1024,
+            db_key: key,
+            created_at: 7,
+            updated_at: Some(7),
+            pipe: false,
+            compress: false,
+            encrypt: false,
+            mode: StreamMode::FileMultipart,
+        };
+        write_metadata(dir.path(), &before).unwrap();
+        // Stopped at its first part: what is recorded before it is what counts.
+        let refused = server
+            .mock("PUT", "/bucket/key")
+            .match_query(mockito::Matcher::Any)
+            .with_status(403)
+            .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+            .expect_at_least(1)
+            .create_async()
+            .await;
+        let path = local_file.path.clone();
         let result =
             super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
                 .await;
         assert!(result.is_err());
-        abort.assert_async().await;
-        kept(&legacy, key);
+        refused.assert_async().await;
+        let after = load_metadata(&legacy).unwrap();
+        assert_eq!(after.source_path, path);
+        assert_eq!(after.db_key, before.db_key);
+        assert_eq!(after.bucket, before.bucket);
+        assert_eq!(after.created_at, 7);
+        assert_ne!(after.updated_at, Some(7));
     }
 
+    /// A state db that already holds a completed multipart upload of this file to `key`.
     fn completed_upload(s3: &S3, dir: &TempDir, etag: &str) -> Db {
         let db = Db::new(s3, "key", "checksum", 1, dir.path()).unwrap();
         db.save_upload_id("completed-upload-id").unwrap();

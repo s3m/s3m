@@ -209,6 +209,17 @@ built with a struct literal outside s3m-core, not even with
 with `..`. `HeadAnswer` (from `HeadObject::answer`) is `#[non_exhaustive]` from
 the start.
 
+Upload state (`stream::db::Db`): `Db::new` no longer takes up a state saved
+before 0.25.0 that the client cannot tell is its own: one of a client without a
+bucket, or one whose metadata names the upload with another bucket. A state it
+does take up is the client's own only where its metadata names the client with
+its bucket (`Db::is_own`); only such a state is removed when the server says its
+upload is gone, or aborted. For any other, `upload_multipart` keeps the state and
+returns `upload_multipart::UploadKept`, and `Db::own` opens the state of the
+client's own route alone, to upload the file again. A state whose upload was
+replaced and is to be aborted (`Db::abort_pending`) is not resumed. A saved
+upload of another route is looked up with `ListParts` before a part is sent.
+
 `RequestOptions::set_retries` now keeps at least one attempt and caps values
 above `u32::MAX`, instead of silently falling back to 3. The retry count is a
 number of attempts and applies to single-part uploads too.

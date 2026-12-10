@@ -569,6 +569,14 @@ async fn start_or_resume_upload(
     additional_checksum: Option<Checksum>,
 ) -> Result<(String, Option<Checksum>)> {
     if let Some(upload_id) = db.upload_id()? {
+        // Replaced by another upload of the file, it is to be aborted, not completed
+        // with what it was created with.
+        if db.abort_pending()? {
+            return Err(anyhow!(
+                "multipart upload {upload_id} saved for this file was replaced by another \
+                 upload and is to be aborted: it is not resumed"
+            ));
+        }
         if !started_here(s3, db) {
             confirm_upload_is_here(s3, key, &upload_id, db).await?;
         }
@@ -919,12 +927,10 @@ pub(crate) fn started_here(s3: &S3, db: &Db) -> bool {
 /// configuration is now, and the server that has the upload may still have it.
 fn forget_gone_upload(s3: &S3, db: &Db, answer: &str) -> anyhow::Error {
     if !started_here(s3, db) {
-        return anyhow!(
-            "the server has no such multipart upload, but the host's endpoint, bucket or \
-             keys are not the ones this upload was started with, so its saved state was \
-             kept. To resume or abort it, give the host the settings it was started \
-             with.\n{answer}"
-        );
+        return UploadKept {
+            answer: answer.to_owned(),
+        }
+        .into();
     }
     if let Err(forget) = forget_aborted_upload(db) {
         return anyhow!(
@@ -938,6 +944,32 @@ fn forget_gone_upload(s3: &S3, db: &Db, answer: &str) -> anyhow::Error {
          saved state was removed; run the upload again to start a new one.\n{answer}"
     )
 }
+
+/// The server has no such multipart upload, but the state it was saved in is not the
+/// client's own ([`Db::is_own`]): the answer may be of another route than the one the
+/// upload was started on, so the state is kept as it is. A caller that uploads the
+/// file again does so in the state of its own route ([`Db::own`]), which leaves this
+/// one alone.
+#[derive(Debug)]
+pub struct UploadKept {
+    /// The server's answer.
+    answer: String,
+}
+
+impl std::fmt::Display for UploadKept {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the server has no such multipart upload, but the host's endpoint, bucket or \
+             keys are not the ones this upload was started with, so its saved state was \
+             kept. To resume or abort it, give the host the settings it was started \
+             with.\n{}",
+            self.answer
+        )
+    }
+}
+
+impl std::error::Error for UploadKept {}
 
 /// A part's additional checksum was rejected as not implemented, before any part was
 /// accepted (Cloudflare R2 does this for SHA-1 and SHA-256).
@@ -3204,6 +3236,41 @@ mod tests {
         assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
         assert_eq!(db.db_uploaded().unwrap().len(), 1);
         assert_eq!(db.check().unwrap(), None);
+    }
+
+    /// An upload whose abort is pending was replaced by another upload of the file:
+    /// it is not resumed, and nothing is sent.
+    #[tokio::test]
+    async fn an_upload_whose_abort_is_pending_is_not_resumed() {
+        let mut server = Server::new_async().await;
+        let s3 = checksum_s3(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let db = Db::new(&s3, "key", "checksum", 1, dir.path()).unwrap();
+        db.save_upload_id("uid").unwrap();
+        db.mark_abort_pending().unwrap();
+        let mut nothing = Vec::new();
+        for method in ["GET", "PUT", "POST", "DELETE"] {
+            nothing.push(
+                server
+                    .mock(method, Matcher::Any)
+                    .match_query(Matcher::Any)
+                    .expect(0)
+                    .create_async()
+                    .await,
+            );
+        }
+        let error = upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path()))
+            .await
+            .unwrap_err()
+            .to_string();
+        for mock in nothing {
+            mock.assert_async().await;
+        }
+        assert!(error.contains("is to be aborted"), "{error}");
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
+        assert!(db.abort_pending().unwrap());
     }
 
     /// A resumed upload saved by another route is looked up first (#116): a lookup
