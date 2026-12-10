@@ -130,6 +130,23 @@ fn lock_for_open(path: &Path) -> io::Result<Option<File>> {
     Err(io::Error::new(io::ErrorKind::WouldBlock, CLEANING))
 }
 
+/// What the v2 state `storage` of a file takes from the pre-v2 state of the file,
+/// if there is one, when it is opened: see [`forget_imported_etag`] and
+/// [`take_retired`].
+fn take_from_pre_v2(
+    storage: &sled::Db,
+    state_key: &str,
+    old_dir: &Path,
+    old_key: &str,
+    s3: &S3,
+) -> Result<()> {
+    let Some(legacy) = legacy::open_for_key(old_dir, old_key)? else {
+        return Ok(());
+    };
+    forget_imported_etag(storage, state_key, &legacy, old_key)?;
+    take_retired(storage, state_key, &legacy, old_key, s3)
+}
+
 /// 0.25.0 and 0.26.0 copied the `ETag` of a pre-v2 state into the v2 state of the
 /// file, which this release cannot tell from one of its own upload: an `ETag` that
 /// 0.24.0 saved for bytes other than the ones the state names (the file changed as it
@@ -139,7 +156,7 @@ fn lock_for_open(path: &Path) -> io::Result<Option<File>> {
 fn forget_imported_etag(
     storage: &sled::Db,
     state_key: &str,
-    old_dir: &Path,
+    legacy: &sled::Db,
     old_key: &str,
 ) -> Result<()> {
     let record = format!("etag {state_key}");
@@ -149,13 +166,54 @@ fn forget_imported_etag(
     if legacy::receipt_is(storage, state_key, &etag)? {
         return Ok(());
     }
-    let Some(legacy) = legacy::open_for_key(old_dir, old_key)? else {
-        return Ok(());
-    };
     if legacy.get(format!("etag {old_key}"))? == Some(etag) {
         storage.remove(&record)?;
         storage.flush()?;
     }
+    Ok(())
+}
+
+/// The uploads retired from the pre-v2 state of the file for the route of `s3` (#127)
+/// go to its v2 state, which is the one opened from then on: there they are asked about
+/// again (#128). They are on record in the v2 state before they leave the pre-v2 one,
+/// with the id a retirement stopped half way left saved there: that one is never
+/// resumed.
+fn take_retired(
+    storage: &sled::Db,
+    state_key: &str,
+    legacy: &sled::Db,
+    old_key: &str,
+    s3: &S3,
+) -> Result<()> {
+    if !legacy::route_is_of(legacy, old_key, s3)? {
+        return Ok(());
+    }
+    let Some(retired) = legacy::existing_tree(legacy, DB_RETIRED)? else {
+        return Ok(());
+    };
+    let mut ids = Vec::new();
+    for entry in &retired {
+        let (id, key) = entry?;
+        if key == old_key.as_bytes() {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let taken = storage.open_tree(DB_RETIRED)?;
+    for id in &ids {
+        taken.insert(id, state_key.as_bytes())?;
+    }
+    storage.flush()?;
+    let saved = legacy.get(old_key)?;
+    for id in &ids {
+        if saved.as_ref() == Some(id) {
+            legacy.remove(old_key)?;
+        }
+        retired.remove(id)?;
+    }
+    legacy.flush()?;
     Ok(())
 }
 
@@ -201,7 +259,7 @@ impl Db {
             && {
                 // A client without a bucket never had a pre-v2 state of its own.
                 if s3.bucket().is_some() {
-                    forget_imported_etag(&storage, &state_key, &old_dir, &old_key)?;
+                    take_from_pre_v2(&storage, &state_key, &old_dir, &old_key, s3)?;
                 }
                 !legacy::holds_nothing(&storage)?
             }
@@ -219,7 +277,7 @@ impl Db {
         {
             let previous_dir = Self::destination_dir(path, checksum, &previous_key);
             if let Some(storage) = open_existing_state(&previous_dir)? {
-                forget_imported_etag(&storage, &previous_key, &old_dir, &old_key)?;
+                take_from_pre_v2(&storage, &previous_key, &old_dir, &old_key, s3)?;
                 return Ok(Self {
                     storage,
                     key: previous_key,

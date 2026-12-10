@@ -238,7 +238,9 @@ same route (`stream::db::DB_ROUTES`, which `Db::recorded_for` reads: only then a
 its retired uploads asked about). In a v2 state, an `ETag` that is not a
 receipt and is the one the pre-v2 state of the file has for the key was copied
 there by 0.25.0 or 0.26.0: `Db::new` forgets it, and the file is uploaded again
-once. An upload the server will not abort can be retired from a `Db`
+once. The uploads retired in the pre-v2 state of a file, for the route of the
+client, go to its v2 state when `Db::new` opens that one, so that they are asked
+about again. An upload the server will not abort can be retired from a `Db`
 (`Db::retire_upload`, in the tree `stream::db::DB_RETIRED`): it is never resumed,
 the state is not cleaned, and `Db::retired_uploads` and `Db::forget_retired` are
 for the caller that aborts it later. `s3::ApiError::is_transient` is the

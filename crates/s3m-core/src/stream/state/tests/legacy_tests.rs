@@ -647,3 +647,67 @@ fn a_pre_v2_state_is_taken_up_again_only_for_the_route_it_was_taken_up_for() {
         );
     }
 }
+
+/// An upload retired in the pre-v2 state of a file, for this route, goes with the v2
+/// state of the file once there is one, and is asked about there (#128); one retired
+/// for another route stays where it is. A retirement stopped half way left the id
+/// saved in the pre-v2 state too: it leaves with it, and is never resumed there.
+#[test]
+fn an_upload_retired_in_a_pre_v2_state_goes_with_the_v2_state() {
+    for (ours, half) in [(true, false), (true, true), (false, false)] {
+        let f = Fixture::new();
+        f.multipart("key", 2, false, false);
+        wait_for_state_lock(&f.dir());
+        let key = f.key("key", 2);
+        {
+            let legacy = f.put("key", 2).unwrap();
+            assert_eq!(legacy.path(), f.dir());
+            legacy.retire_upload().unwrap();
+            if half {
+                legacy.save_upload_id("uid-2").unwrap();
+            }
+            // Retired for another key of the directory: it stays.
+            legacy
+                .db()
+                .open_tree(crate::stream::db::DB_RETIRED)
+                .unwrap()
+                .insert("uid-other", "abcdefgh other 1")
+                .unwrap();
+            legacy.flush().unwrap();
+            if !ours {
+                legacy
+                    .db()
+                    .open_tree(crate::stream::db::DB_ROUTES)
+                    .unwrap()
+                    .insert(key.as_bytes(), "v2-another-route")
+                    .unwrap();
+                legacy.flush().unwrap();
+            }
+        }
+        wait_for_state_lock(&f.dir());
+        // A run of 0.26.0 made the v2 state of the route.
+        let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+        own.save_upload_id("uid-own").unwrap();
+        let own_dir = own.path().to_owned();
+        drop(own);
+        wait_for_state_lock(&own_dir);
+        let db = f.put("key", 2).unwrap();
+        assert_eq!(db.path(), own_dir);
+        let taken: &[&str] = if ours { &["uid-2"] } else { &[] };
+        assert_eq!(
+            db.retired_uploads().unwrap(),
+            taken,
+            "ours {ours} half {half}"
+        );
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid-own"));
+        drop(db);
+        wait_for_state_lock(&own_dir);
+        let legacy = open_state(&f.dir()).unwrap();
+        let left = legacy::has_retired(&legacy, &key).unwrap();
+        assert_eq!(left, !ours, "ours {ours} half {half}");
+        assert!(legacy::has_retired(&legacy, "abcdefgh other 1").unwrap());
+        if ours {
+            assert_eq!(legacy.get(&key).unwrap(), None, "half {half}");
+        }
+    }
+}
