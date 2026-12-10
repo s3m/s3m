@@ -621,7 +621,15 @@ async fn confirm_upload_is_here(s3: &S3, key: &str, upload_id: &str, db: &Db) ->
     let mut lookup = actions::ListParts::new(key, upload_id);
     lookup.max_parts = Some("1".to_string());
     match lookup.request(s3).await {
-        Ok(listed) if listed.upload_id.trim() == upload_id => Ok(()),
+        // Only the blanks of XML around it: an upload id is compared as it is.
+        Ok(listed)
+            if listed
+                .upload_id
+                .trim_matches(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+                == upload_id =>
+        {
+            Ok(())
+        }
         Ok(_) => Err(UploadKept {
             message: format!(
                 "the server answered the lookup of multipart upload {upload_id} with another \
@@ -3348,6 +3356,12 @@ mod tests {
             (
                 200,
                 "<ListPartsResult><Bucket>bucket</Bucket><Key>key</Key><UploadId>other</UploadId>\
+                 <IsTruncated>false</IsTruncated></ListPartsResult>",
+                "with another upload",
+            ),
+            (
+                200,
+                "<ListPartsResult><Bucket>bucket</Bucket><Key>key</Key><UploadId>uid&#xA0;</UploadId>\
                  <IsTruncated>false</IsTruncated></ListPartsResult>",
                 "with another upload",
             ),
