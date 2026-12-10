@@ -640,6 +640,12 @@ async fn confirm_upload_is_here(s3: &S3, key: &str, upload_id: &str, db: &Db) ->
         Err(error) if upload_is_gone(&error, false) => {
             Err(forget_gone_upload(s3, db, &error.to_string()))
         }
+        // An answer that may change on the next run (no answer, a busy or failing
+        // server) stops the command: the next run asks again, and resumes the upload.
+        Err(error) if error.may_change() => Err(anyhow!(
+            "could not ask the server whether it has multipart upload {upload_id} \
+             ({error}): no part was sent, and its saved state was kept; run the upload again"
+        )),
         Err(error) => Err(UploadKept {
             message: format!(
                 "could not ask the server whether it has multipart upload {upload_id} \
@@ -3365,6 +3371,12 @@ mod tests {
                  <IsTruncated>false</IsTruncated></ListPartsResult>",
                 "with another upload",
             ),
+            // An answer that may change: the command stops, and the next run asks again.
+            (
+                503,
+                "<Error><Code>SlowDown</Code><Message>later</Message></Error>",
+                "run the upload again",
+            ),
         ] {
             let mut server = Server::new_async().await;
             let s3 = checksum_s3(&server);
@@ -3396,12 +3408,13 @@ mod tests {
             }
             let error = upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path()))
                 .await
-                .unwrap_err()
-                .to_string();
+                .unwrap_err();
             lookup.assert_async().await;
             for mock in nothing {
                 mock.assert_async().await;
             }
+            assert_eq!(error.is::<super::UploadKept>(), status != 503, "{error}");
+            let error = error.to_string();
             assert!(error.contains(said), "{error}");
             assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
             assert_eq!(db.db_parts().unwrap().len(), 3);

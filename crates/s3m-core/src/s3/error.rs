@@ -118,6 +118,24 @@ impl Error {
         }
     }
 
+    /// Whether the request may be answered otherwise when it is sent again: no answer
+    /// came, a redirect, or a server busy or failing for a while (408, 429, 500, 502,
+    /// 503, 504). A refusal, an answer that cannot be read, or an action the server
+    /// does not implement stays as it is.
+    #[must_use]
+    pub fn may_change(&self) -> bool {
+        match self {
+            Self::Api(answer) => {
+                matches!(answer.status, 408 | 429 | 500 | 502 | 503 | 504)
+                    || (300..400).contains(&answer.status)
+            }
+            Self::Http(_) | Self::Transport { .. } | Self::ResponseTimeout { .. } | Self::Io(_) => {
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Whether the API response has a 3xx HTTP status.
     #[must_use]
     pub fn is_redirect(&self) -> bool {
