@@ -322,10 +322,11 @@ async fn handle_standard_file_upload(
     // A multipart upload saved here is replaced by this PUT and is to be aborted: on
     // record before the PUT saves its ETag, so that a run stopped between the two
     // still knows it is open, and never forgets it with the ETag (#115).
-    if db.upload_id()?.is_some() {
+    let marked = db.upload_id()?.is_some() && !db.abort_pending()?;
+    if marked {
         db.mark_abort_pending()?;
     }
-    let etag = upload(UploadRequest {
+    let put = upload(UploadRequest {
         s3,
         key: &request.key,
         file: &local_file.path,
@@ -339,7 +340,19 @@ async fn handle_standard_file_upload(
         additional_checksum,
         globals,
     })
-    .await?;
+    .await;
+    // A PUT that failed replaced nothing that it knows of: the multipart upload stays
+    // to be resumed. (Had the server stored it anyway, the upload resumed completes
+    // with the same bytes, or the next PUT marks it again.)
+    let etag = match put {
+        Ok(etag) => etag,
+        Err(error) => {
+            if marked {
+                db.clear_abort_pending()?;
+            }
+            return Err(error);
+        }
+    };
 
     abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
 
@@ -902,46 +915,62 @@ mod tests {
         assert!(db.abort_pending().unwrap());
     }
 
-    /// The multipart upload a single PUT replaces is on record as to be aborted before
-    /// the PUT: a PUT that fails, or a run stopped after it, leaves it to be aborted,
-    /// never to be forgotten with an `ETag`.
+    /// The multipart upload a single PUT replaces is to be aborted: on record before
+    /// the PUT is sent, so a run stopped while it is on its way still knows it is
+    /// open; a PUT that the server refuses replaced nothing, and the upload stays to
+    /// be resumed (#115).
     #[tokio::test]
     async fn the_upload_a_single_put_replaces_is_to_be_aborted_before_the_put() {
-        let mut server = Server::new_async().await;
-        let s3 = mock_s3(&server.url());
-        let dir = TempDir::new().unwrap();
-        let (request, local_file, legacy, _) = unclaimed_legacy_upload(&s3, &dir, 4);
-        std::fs::remove_dir_all(&legacy).unwrap();
-        let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
-        {
-            let db = Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap();
-            db.save_upload_id("upload-1").unwrap();
-            db.create_part(1, 0, 4, None).unwrap();
-        }
-        let refused = server
-            .mock("PUT", "/bucket/key")
-            .with_status(403)
-            .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
-            .expect_at_least(1)
+        for stopped in [false, true] {
+            let mut server = Server::new_async().await;
+            let s3 = mock_s3(&server.url());
+            let dir = TempDir::new().unwrap();
+            let (request, local_file, legacy, _) = unclaimed_legacy_upload(&s3, &dir, 4);
+            std::fs::remove_dir_all(&legacy).unwrap();
+            let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+            {
+                let db = Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap();
+                db.save_upload_id("upload-1").unwrap();
+                db.create_part(1, 0, 4, None).unwrap();
+            }
+            let put = server.mock("PUT", "/bucket/key").expect_at_least(1);
+            let put = if stopped {
+                put.with_body_from_request(|_| {
+                    std::thread::sleep(std::time::Duration::from_secs(3));
+                    Vec::new()
+                })
+            } else {
+                put.with_status(403)
+                    .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+            }
             .create_async()
             .await;
-        let abort = server
-            .mock("DELETE", mockito::Matcher::Any)
-            .match_query(mockito::Matcher::Any)
-            .expect(0)
-            .create_async()
-            .await;
-        let mtime = local_file.mtime;
-        let result =
-            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+            let abort = server
+                .mock("DELETE", mockito::Matcher::Any)
+                .match_query(mockito::Matcher::Any)
+                .expect(0)
+                .create_async()
                 .await;
-        assert!(result.is_err());
-        refused.assert_async().await;
-        abort.assert_async().await;
-        let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
-        assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
-        assert!(db.abort_pending().unwrap());
-        assert_eq!(db.cached_etag().unwrap(), None);
+            let mtime = local_file.mtime;
+            let run = super::handle_standard_file_upload(
+                &s3,
+                request,
+                super::GlobalArgs::new(),
+                local_file,
+            );
+            if stopped {
+                let gone = tokio::time::timeout(std::time::Duration::from_millis(500), run).await;
+                assert!(gone.is_err(), "the PUT was not on its way");
+            } else {
+                assert!(run.await.is_err());
+            }
+            put.assert_async().await;
+            abort.assert_async().await;
+            let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+            assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+            assert_eq!(db.abort_pending().unwrap(), stopped, "stopped: {stopped}");
+            assert_eq!(db.cached_etag().unwrap(), None);
+        }
     }
 
     /// A new multipart upload `upload-2` of a 5 MiB + 1 byte file at `key`: its

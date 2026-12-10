@@ -556,6 +556,17 @@ impl Db {
         Ok(())
     }
 
+    /// Take back [`Db::mark_abort_pending`]: the upload is not to be aborted.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be updated.
+    pub fn clear_abort_pending(&self) -> Result<()> {
+        self.storage
+            .remove(format!("abort {}", self.key).as_bytes())?;
+        self.flush()?;
+        Ok(())
+    }
+
     /// # Errors
     ///
     /// Will return `Err` if can not insert the itag
