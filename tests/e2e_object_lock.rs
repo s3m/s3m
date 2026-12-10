@@ -27,12 +27,12 @@ mod object_lock_preflight;
 use common::owned_bucket::OwnedBucket;
 use common::{
     RustFSContext, create_config_file, create_config_file_with_options,
-    create_test_file_with_content, get_s3m_binary, run_s3m_with_rustfs,
+    create_test_file_with_content, run_s3m_with_rustfs,
 };
 use mockito::{Matcher, Server};
 use serde_json::{Value, json};
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 
 /// Active retention for enforcement tests. COMPLIANCE data is owned by the
 /// disposable service boundary; GOVERNANCE remains removable through bypass.
@@ -42,7 +42,7 @@ const FUTURE_DATE: &str = "2031-01-01T00:00:00Z";
 fn run_with_stdin(rustfs: &RustFSContext, args: &[&str], stdin: &[u8]) -> Output {
     let cfg = create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     let cfg_path = cfg.path().to_str().expect("config path");
-    let mut child = Command::new(get_s3m_binary())
+    let mut child = common::s3m_command()
         .args(["--config", cfg_path])
         .args(args)
         .stdin(Stdio::piped())
@@ -1282,7 +1282,7 @@ async fn test_e2e_object_lock_json_output() {
 
 fn run_against(server: &Server, args: &[&str]) -> Output {
     let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
-    let output = Command::new(get_s3m_binary())
+    let output = common::s3m_command()
         .arg("--config")
         .arg(config.path())
         .args(args)
@@ -1599,7 +1599,7 @@ async fn test_e2e_transformed_uploads_preserve_lock_and_bytes() {
                 compress,
             );
             let uri = format!("s3/{}/transform-{pipe}-{compress}-{encrypt}", bucket.name);
-            let mut command = Command::new(get_s3m_binary());
+            let mut command = common::s3m_command();
             command.args([
                 "--config",
                 config.path().to_str().unwrap(),
@@ -1644,7 +1644,7 @@ async fn test_e2e_transformed_uploads_preserve_lock_and_bytes() {
 
             let directory = tempfile::tempdir().unwrap();
             let decoded = directory.path().join("decoded");
-            let download = Command::new(get_s3m_binary())
+            let download = common::s3m_command()
                 .args([
                     "--config",
                     config.path().to_str().unwrap(),

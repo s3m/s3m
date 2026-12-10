@@ -187,14 +187,30 @@ pub fn get_s3m_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_s3m"))
 }
 
+/// The home every run of the binary from this test process gets: a temporary
+/// directory, so that the upload states and the configuration a run writes never go
+/// to the user's own `~/.config/s3m`.
+fn scratch_home() -> &'static Path {
+    static HOME: std::sync::OnceLock<tempfile::TempDir> = std::sync::OnceLock::new();
+    HOME.get_or_init(|| tempfile::tempdir().expect("a temporary home"))
+        .path()
+}
+
+/// The binary, to run with a home of its own ([`scratch_home`]) and without the
+/// caller's `S3M_HOME`. A test that needs another home sets `HOME` again.
+pub fn s3m_command() -> Command {
+    let mut command = Command::new(get_s3m_binary());
+    command.env("HOME", scratch_home()).env_remove("S3M_HOME");
+    command
+}
+
 /// Run s3m command with the S3 test context - creates a config file automatically.
 pub fn run_s3m_with_rustfs(rustfs: &RustFSContext, args: &[&str]) -> std::process::Output {
     let config_file =
         create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-    let mut cmd = Command::new(binary);
+    let mut cmd = s3m_command();
 
     // Add --config flag first
     cmd.arg("--config").arg(config_path);
@@ -212,8 +228,7 @@ pub fn run_s3m_with_rustfs(rustfs: &RustFSContext, args: &[&str]) -> std::proces
 
 /// Run s3m command without config (for --version, --help, etc.)
 pub fn run_s3m(args: &[&str]) -> std::process::Output {
-    let binary = get_s3m_binary();
-    let mut cmd = Command::new(binary);
+    let mut cmd = s3m_command();
     cmd.args(args);
     cmd.output().expect("Failed to execute s3m")
 }

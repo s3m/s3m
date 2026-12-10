@@ -23,7 +23,7 @@
 mod common;
 
 use common::{
-    RustFSContext, create_config_file, create_config_file_with_options, get_s3m_binary, run_s3m,
+    RustFSContext, create_config_file, create_config_file_with_options, run_s3m,
     run_s3m_with_rustfs,
 };
 use std::fs;
@@ -343,10 +343,8 @@ async fn test_e2e_encrypted_upload() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload with encryption (via config)
-    let output = Command::new(binary)
+    let output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -436,8 +434,7 @@ async fn test_e2e_concurrent_uploads() {
                 create_config_file(&endpoint_clone, &access_key_clone, &secret_key_clone);
             let config_path = config_file.path().to_str().expect("Invalid config path");
 
-            let binary = get_s3m_binary();
-            let output = Command::new(binary)
+            let output = common::s3m_command()
                 .arg("--config")
                 .arg(config_path)
                 .args([file_path.as_str(), &s3_uri])
@@ -660,19 +657,19 @@ async fn test_e2e_stdin_upload() {
         create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload via STDIN using echo with --pipe flag
-    let upload_output = Command::new("sh")
-        .arg("-c")
-        .arg(format!(
-            "echo -n '{}' | {} --config {} --pipe {}",
-            String::from_utf8_lossy(test_content),
-            binary.display(),
-            config_path,
-            s3_uri
-        ))
-        .output()
+    let mut upload = common::s3m_command()
+        .args(["--config", config_path, "--pipe", &s3_uri])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("Failed to execute stdin upload");
+    std::io::Write::write_all(upload.stdin.as_mut().expect("stdin pipe"), test_content)
+        .expect("Failed to write stdin");
+    drop(upload.stdin.take());
+    let upload_output = upload
+        .wait_with_output()
         .expect("Failed to execute stdin upload");
 
     assert!(
@@ -812,10 +809,8 @@ async fn test_e2e_compress_and_encrypt_with_hash() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload with both compression and encryption (via config)
-    let upload_output = Command::new(binary)
+    let upload_output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -872,10 +867,8 @@ async fn test_e2e_encrypt_only_with_hash() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload with encryption only (via config)
-    let upload_output = Command::new(binary)
+    let upload_output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -935,10 +928,8 @@ async fn test_e2e_decrypt_and_verify_hash() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload encrypted (via config)
-    let upload_output = Command::new(&binary)
+    let upload_output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -955,7 +946,7 @@ async fn test_e2e_decrypt_and_verify_hash() {
     let decrypted_path_str = decrypted_path.to_str().expect("Invalid path");
 
     let s3_uri_enc = format!("{}.enc", s3_uri);
-    let download_output = Command::new(&binary)
+    let download_output = common::s3m_command()
         .args([
             "--config",
             config_path,

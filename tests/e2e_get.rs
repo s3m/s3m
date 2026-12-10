@@ -19,20 +19,20 @@ mod common;
 
 use common::{
     RustFSContext, calculate_file_hash, create_config_file, create_config_file_with_options,
-    create_test_file_with_content, decompress_zstd_to, get_s3m_binary, owned_bucket::OwnedBucket,
+    create_test_file_with_content, decompress_zstd_to, owned_bucket::OwnedBucket,
     run_s3m_with_rustfs,
 };
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::Output;
 use tempfile::{NamedTempFile, TempDir};
 
 /// Run s3m from `cwd`, where `get` writes when no destination is given.
 fn run_in(rustfs: &RustFSContext, cwd: &Path, args: &[&str]) -> Output {
     let config = create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
-    Command::new(get_s3m_binary())
+    common::s3m_command()
         .current_dir(cwd)
         .arg("--config")
         .arg(config.path())
@@ -125,10 +125,8 @@ async fn test_e2e_decrypt_and_verify_hash() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload encrypted (via config)
-    let upload_output = Command::new(&binary)
+    let upload_output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -145,7 +143,7 @@ async fn test_e2e_decrypt_and_verify_hash() {
     let decrypted_path_str = decrypted_path.to_str().expect("Invalid path");
 
     let s3_uri_enc = format!("{}.enc", s3_uri);
-    let download_output = Command::new(&binary)
+    let download_output = common::s3m_command()
         .args([
             "--config",
             config_path,
@@ -329,7 +327,7 @@ async fn test_e2e_get_service_failures_leave_no_file() {
     assert!(String::from_utf8_lossy(&missing.stderr).contains("Code: NoSuchKey"));
 
     let wrong_secret = create_config_file(rustfs.endpoint(), rustfs.access_key(), "wrong-secret");
-    let denied = Command::new(get_s3m_binary())
+    let denied = common::s3m_command()
         .current_dir(cwd.path())
         .arg("--config")
         .arg(wrong_secret.path())
@@ -396,7 +394,7 @@ async fn test_e2e_every_endpoint_spelling_signs_the_host_it_reaches() {
     {
         let config = create_config_file(endpoint, rustfs.access_key(), rustfs.secret_key());
         let run = |args: &[&str]| {
-            std::process::Command::new(get_s3m_binary())
+            common::s3m_command()
                 .arg("--config")
                 .arg(config.path())
                 .args(args)

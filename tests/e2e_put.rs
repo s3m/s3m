@@ -24,17 +24,16 @@ mod common;
 
 use common::{
     RustFSContext, calculate_file_hash, create_config_file, create_config_file_with_options,
-    create_test_file_with_content, decompress_zstd_to, get_s3m_binary, owned_bucket::OwnedBucket,
+    create_test_file_with_content, decompress_zstd_to, owned_bucket::OwnedBucket,
     run_s3m_with_rustfs,
 };
 use std::fs;
 use std::io::Write;
-use std::process::{Command, Output, Stdio};
+use std::process::{Output, Stdio};
 use tempfile::{NamedTempFile, TempDir};
 
 fn run_s3m_with_config_and_stdin(config_path: &str, args: &[&str], stdin_bytes: &[u8]) -> Output {
-    let binary = get_s3m_binary();
-    let mut child = Command::new(binary)
+    let mut child = common::s3m_command()
         .args(["--config", config_path])
         .args(args)
         .stdin(Stdio::piped())
@@ -54,8 +53,7 @@ fn run_s3m_with_config_and_stdin(config_path: &str, args: &[&str], stdin_bytes: 
 }
 
 fn run_s3m_with_config(config_path: &str, args: &[&str]) -> Output {
-    let binary = get_s3m_binary();
-    Command::new(binary)
+    common::s3m_command()
         .args(["--config", config_path])
         .args(args)
         .output()
@@ -490,10 +488,8 @@ async fn test_e2e_compress_and_encrypt_with_hash() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload with both compression and encryption (via config)
-    let upload_output = Command::new(binary)
+    let upload_output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -557,10 +553,8 @@ async fn test_e2e_encrypt_only_with_hash() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload with encryption only (via config)
-    let upload_output = Command::new(binary)
+    let upload_output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -631,10 +625,8 @@ async fn test_e2e_encrypted_upload() {
     );
     let config_path = config_file.path().to_str().expect("Invalid config path");
 
-    let binary = get_s3m_binary();
-
     // Upload with encryption (via config)
-    let output = Command::new(binary)
+    let output = common::s3m_command()
         .args(["--config", config_path, file_path, &s3_uri])
         .output()
         .expect("Failed to execute upload");
@@ -1388,7 +1380,7 @@ fn assert_uploaded_bytes(rustfs: &RustFSContext, uri: &str, source: &std::path::
 /// or with the developer's `~/.config/s3m`. `HOME` and `S3M_HOME` name the same directory,
 /// so the state is isolated whether or not the binary knows `S3M_HOME`.
 fn run_s3m_in_home(config_path: &str, home: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(get_s3m_binary())
+    common::s3m_command()
         .env("HOME", home)
         .env("S3M_HOME", home.join(".config").join("s3m"))
         .args(["--config", config_path])
@@ -1500,7 +1492,7 @@ async fn test_e2e_unwritable_home() {
     // A regular file as HOME: nothing can be created below it, even by root.
     let home = NamedTempFile::new().expect("home file");
     let run = |s3m_home: Option<&std::path::Path>, args: &[&str]| {
-        let mut cmd = Command::new(get_s3m_binary());
+        let mut cmd = common::s3m_command();
         // No temp directory either, as in a FROM scratch image.
         cmd.env("HOME", home.path())
             .env("TMPDIR", home.path().join("no-tmp"))

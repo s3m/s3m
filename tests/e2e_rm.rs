@@ -9,16 +9,13 @@
 
 mod common;
 
-use common::{
-    RustFSContext, create_config_file, get_s3m_binary, owned_bucket::OwnedBucket,
-    run_s3m_with_rustfs,
-};
+use common::{RustFSContext, create_config_file, owned_bucket::OwnedBucket, run_s3m_with_rustfs};
 use mockito::{Matcher, Server};
 use s3m::s3::{Credentials, Region, S3, actions::CreateMultipartUpload};
 use secrecy::SecretString;
 use std::fmt::Write as _;
 use std::io::Write;
-use std::process::{Command, Output};
+use std::process::Output;
 use tempfile::NamedTempFile;
 
 fn payload_file(content: &[u8]) -> NamedTempFile {
@@ -390,7 +387,7 @@ async fn test_e2e_bucket_delete_with_key_is_rejected_and_preserves_data() {
 
 fn run_against(server: &Server, args: &[&str]) -> Output {
     let config = create_config_file(&server.url(), "rustfsadmin", "rustfsadmin");
-    let output = Command::new(get_s3m_binary())
+    let output = common::s3m_command()
         .arg("--config")
         .arg(config.path())
         .args(args)

@@ -8,14 +8,13 @@
 
 mod common;
 
-use common::{create_config_file, get_s3m_binary};
+use common::create_config_file;
 use mockito::{Matcher, Server};
 use serde_json::Value;
 use std::fmt::Write as _;
-use std::process::Command;
 
 fn run_s3m_with_config(config_path: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(get_s3m_binary())
+    common::s3m_command()
         .arg("--config")
         .arg(config_path)
         .args(args)

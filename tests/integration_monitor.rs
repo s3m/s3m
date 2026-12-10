@@ -8,12 +8,10 @@
 
 mod common;
 
-use common::get_s3m_binary;
 use mockito::{Matcher, Server};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::process::Command;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -25,7 +23,7 @@ const FRESH: &str = "2999-01-01T00:00:00.000Z";
 const STALE: &str = "2000-01-01T00:00:00.000Z";
 
 fn run_s3m_with_config(config_path: &std::path::Path, args: &[&str]) -> std::process::Output {
-    Command::new(get_s3m_binary())
+    common::s3m_command()
         .arg("--config")
         .arg(config_path)
         .args(args)

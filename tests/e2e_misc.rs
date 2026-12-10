@@ -190,3 +190,58 @@ fn test_show_fails_on_missing_or_malformed_config_without_leaking() {
         assert!(output.stdout.is_empty(), "{args:?}");
     }
 }
+
+/// A run of the binary from a test gets a home of its own: the states and the
+/// configuration it writes never go to the user's `~/.config/s3m` (#125).
+#[test]
+fn test_runs_never_write_to_the_users_home() {
+    let command = common::s3m_command();
+    let envs: Vec<_> = command.get_envs().collect();
+    let home = envs
+        .iter()
+        .find(|(name, _)| *name == "HOME")
+        .and_then(|(_, value)| *value)
+        .expect("HOME is set");
+    assert!(
+        home.to_string_lossy()
+            .starts_with(&*std::env::temp_dir().to_string_lossy())
+    );
+    assert!(envs.contains(&(std::ffi::OsStr::new("S3M_HOME"), None)));
+
+    // Every test that starts the binary itself sets its home.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut unset = Vec::new();
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|ext| ext != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            let lines: Vec<&str> = source.lines().collect();
+            for (at, line) in lines.iter().enumerate() {
+                let starts_binary = line.contains("Command::new(")
+                    && ["get_s3m_binary", "CARGO_BIN_EXE_s3m", "binary"]
+                        .iter()
+                        .any(|name| line.contains(name));
+                let window = lines.iter().skip(at).take(15).copied().collect::<Vec<_>>();
+                if starts_binary
+                    && !window
+                        .iter()
+                        .any(|line| line.contains("HOME") || line.contains("env_clear"))
+                {
+                    unset.push(format!("{}:{}", path.display(), at + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        unset.is_empty(),
+        "the binary is started with the user's home: {unset:?}"
+    );
+}
