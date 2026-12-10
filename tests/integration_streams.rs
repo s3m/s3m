@@ -1138,8 +1138,9 @@ fn saved_id_retention_reason_starts_with_text() {
     wait_for_state_lock(home.path(), &metadata.id);
     let shown = show_json(home.path(), &metadata.id);
     assert_eq!(shown["status"], "broken");
+    // The upload it is kept for is named: it is not the one of this key (#124).
     assert_eq!(
         shown["error"],
-        "kept because the database has a saved upload id"
+        "kept because the database has a saved upload id that may be open: still-open"
     );
 }

@@ -235,19 +235,27 @@ fn inspect_directory(id: &str, path: &Path, db: &sled::Db) -> Result<(Vec<Stream
     }
     let snapshot = inspect_db(db, key);
     let mut entry = load_entry(id, path, metadata, snapshot);
-    let removable = match entry.status {
-        StreamStatus::Broken | StreamStatus::Complete if has_upload_id(db)? => {
-            entry.status = StreamStatus::Broken;
-            let reason = entry.error.get_or_insert_with(String::new);
-            if !reason.is_empty() {
-                reason.push_str("; ");
-            }
-            reason.push_str("kept because the database has a saved upload id");
-            false
+    let done = matches!(entry.status, StreamStatus::Broken | StreamStatus::Complete);
+    let open = if done { open_uploads(db)? } else { Vec::new() };
+    if !open.is_empty() {
+        entry.status = StreamStatus::Broken;
+        let reason = entry.error.get_or_insert_with(String::new);
+        if !reason.is_empty() {
+            reason.push_str("; ");
         }
-        StreamStatus::Broken | StreamStatus::Complete => true,
-        _ => false,
-    };
+        reason.push_str("kept because the database has a saved upload id");
+        // Named, each one: in a pre-v2 state shared by several keys, it may not be the
+        // one of the key its metadata names (#124).
+        if entry
+            .upload_id
+            .as_ref()
+            .is_none_or(|id| open != [id.clone()])
+        {
+            reason.push_str(" that may be open: ");
+            reason.push_str(&open.join(", "));
+        }
+    }
+    let removable = done && open.is_empty();
     Ok((vec![entry], removable))
 }
 
@@ -442,17 +450,32 @@ pub(super) fn read_record(db: &sled::Db, key: &str) -> Result<Option<String>> {
 /// Whether the state keeps the only record of an upload that may still be open on its
 /// server ([`legacy::may_be_open`]), or of one retired from it and not yet aborted.
 fn has_upload_id(db: &sled::Db) -> Result<bool> {
-    if legacy::tree_has_any(db, crate::stream::db::DB_RETIRED)? {
-        return Ok(true);
-    }
+    Ok(!open_uploads(db)?.is_empty())
+}
+
+/// The ids of the uploads of a state that may still be open on their server: those
+/// saved there and not known to be done, of any key a pre-v2 state shares (#124), and
+/// those retired from it.
+fn open_uploads(db: &sled::Db) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
     for key in db.iter().keys() {
         let key = key?;
         let key = std::str::from_utf8(&key)?;
-        if legacy::record_owner(key).is_none() && legacy::may_be_open(db, key)? {
-            return Ok(true);
+        if legacy::record_owner(key).is_none()
+            && legacy::may_be_open(db, key)?
+            && let Some(id) = read_record(db, key)?
+        {
+            ids.push(id);
         }
     }
-    Ok(false)
+    if let Some(retired) = legacy::existing_tree(db, crate::stream::db::DB_RETIRED)? {
+        for id in retired.iter().keys() {
+            ids.push(String::from_utf8(id?.to_vec())?);
+        }
+    }
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 // A single PUT leaves just an ETag. With no YAML, prefer the multipart

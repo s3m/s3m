@@ -508,3 +508,32 @@ fn a_state_holds_nothing_only_when_every_tree_is_empty() {
     storage.insert("k", "v").unwrap();
     assert!(!legacy::holds_nothing(&storage).unwrap());
 }
+
+/// A pre-v2 directory shared by two keys: the upload of `first` stopped, the one of
+/// `second` completed (0.24.0 cleared the parts of both when it started), then a
+/// single PUT of 0.24.0 stored `first` beside its upload. The directory is kept,
+/// and its listing names the upload that may be open, not the completed one alone
+/// (#124).
+#[test]
+fn a_shared_directory_lists_every_upload_that_may_be_open() {
+    let f = Fixture::new();
+    f.multipart("first", 1, false, false);
+    f.multipart("second", 2, false, true);
+    {
+        let storage = open_state(&f.dir()).unwrap();
+        storage.open_tree(DB_PARTS).unwrap().clear().unwrap();
+        storage
+            .insert(format!("etag {}", f.key("first", 1)), "\"plain\"")
+            .unwrap();
+        storage.flush().unwrap();
+    }
+    wait_for_state_lock(&f.dir());
+    let entries = scan_streams(f.home.path()).unwrap();
+    let [entry] = entries.as_slice() else {
+        panic!("{entries:?}");
+    };
+    assert_eq!(entry.status, StreamStatus::Broken, "{entry:?}");
+    let reason = entry.error.as_deref().unwrap_or_default();
+    assert!(reason.contains("uid-1"), "{reason}");
+    assert_eq!(clean_streams(f.home.path()).unwrap().kept, [f.hash]);
+}
