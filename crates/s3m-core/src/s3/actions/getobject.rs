@@ -18,9 +18,10 @@ pub struct GetObject<'a> {
     pub part_number: Option<String>,
     pub version_id: Option<String>,
     pub response_cache_control: Option<String>,
-    /// The first byte of the range and its `Range` header (`bytes=<first>-<last>`,
-    /// or `bytes=<first>-` to the end), set by [`GetObject::range`].
-    range: Option<(u64, String)>,
+    /// The first and the last byte of the range (none: to the end) and its `Range`
+    /// header (`bytes=<first>-<last>`, or `bytes=<first>-` to the end), set by
+    /// [`GetObject::range`].
+    range: Option<(u64, Option<u64>, String)>,
 }
 
 impl<'a> GetObject<'a> {
@@ -63,7 +64,7 @@ impl<'a> GetObject<'a> {
             Some(last) => format!("bytes={first}-{last}"),
             None => format!("bytes={first}-"),
         };
-        self.range = Some((first, header));
+        self.range = Some((first, last, header));
         Ok(self)
     }
 
@@ -96,19 +97,20 @@ impl<'a> GetObject<'a> {
         if !response.status().is_success() {
             return Err(response_error(response).await);
         }
-        if let Some((first, _)) = &self.range {
-            answers_range(&response, *first)?;
+        if let Some((first, last, _)) = &self.range {
+            answers_range(&response, *first, *last)?;
         }
         Ok(response)
     }
 }
 
 /// A request for a range is answered with the bytes from its first one: `206
-/// Partial Content`, with a `Content-Range` that starts there. A server that
-/// does not do ranges answers the whole object, with `200`.
+/// Partial Content`, with a `Content-Range` that starts there and ends no later
+/// than the range (earlier where the object ends first). A server that does not
+/// do ranges answers the whole object, with `200`.
 ///
 /// <https://www.rfc-editor.org/rfc/rfc9110#name-206-partial-content>
-fn answers_range(response: &reqwest::Response, first: u64) -> Result<()> {
+fn answers_range(response: &reqwest::Response, first: u64, last: Option<u64>) -> Result<()> {
     if response.status() != StatusCode::PARTIAL_CONTENT {
         return Err(Error::Other(format!(
             "the server answered {} to a request for a range, not 206 Partial Content",
@@ -120,15 +122,22 @@ fn answers_range(response: &reqwest::Response, first: u64) -> Result<()> {
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|value| value.to_str().ok());
     // `bytes <first>-<last>/<length or *>`
-    let starts_at = content_range
+    let answered = content_range
         .and_then(|value| value.strip_prefix("bytes "))
         .and_then(|value| value.split_once('-'))
-        .and_then(|(start, _)| start.parse::<u64>().ok());
-    if starts_at == Some(first) {
+        .and_then(|(start, rest)| {
+            let end = rest.split_once('/').map_or(rest, |(end, _)| end);
+            Some((start.parse::<u64>().ok()?, end.parse::<u64>().ok()?))
+        });
+    let within = |(start, end): (u64, u64)| {
+        start == first && end >= start && last.is_none_or(|last| end <= last)
+    };
+    if answered.is_some_and(within) {
         Ok(())
     } else {
         Err(Error::Other(format!(
-            "the server answered a request for a range from byte {first} with Content-Range {}",
+            "the server answered a request for a range from byte {first}{} with Content-Range {}",
+            last.map_or_else(String::new, |last| format!(" to byte {last}")),
             content_range.unwrap_or("(none)")
         )))
     }
@@ -143,7 +152,7 @@ impl Action for GetObject<'_> {
     fn headers(&self) -> Option<BTreeMap<&str, &str>> {
         self.range
             .as_ref()
-            .map(|(_, range)| BTreeMap::from([("range", range.as_str())]))
+            .map(|(_, _, range)| BTreeMap::from([("range", range.as_str())]))
     }
 
     fn path(&self) -> Option<Vec<&str>> {
@@ -375,10 +384,18 @@ mod tests {
     }
 
     /// A `206` is the range only when its `Content-Range` starts at the range's
-    /// first byte.
+    /// first byte and ends no later than its last one.
     #[tokio::test]
     async fn test_range_answered_from_another_byte_is_an_error() {
-        for content_range in [Some("bytes 0-2/10"), Some("bytes */10"), None] {
+        for content_range in [
+            Some("bytes 0-2/10"),
+            Some("bytes */10"),
+            None,
+            Some("bytes 2-5/10"),
+            Some("bytes 2-1/10"),
+            Some("bytes 2-x/10"),
+            Some("bytes 2-/10"),
+        ] {
             let mut server = mockito::Server::new_async().await;
             let s3 = loopback_s3(server.url());
             let mut mock = server.mock("GET", "/bucket/key").with_status(206);
@@ -395,6 +412,41 @@ mod tests {
             assert!(
                 error.to_string().contains("from byte 2"),
                 "{content_range:?}: {error}"
+            );
+        }
+    }
+
+    /// A range is answered up to its last byte, or to the end of an object that
+    /// ends first; a range to the end, up to any byte.
+    #[tokio::test]
+    async fn test_range_answered_within_it_is_taken() {
+        for (content_range, last) in [
+            ("bytes 2-4/10", Some(4)),
+            ("bytes 2-3/4", Some(4)),
+            ("bytes 2-4/*", Some(4)),
+            ("bytes 2-9/10", None),
+        ] {
+            let mut server = mockito::Server::new_async().await;
+            let s3 = loopback_s3(server.url());
+            server
+                .mock("GET", "/bucket/key")
+                .with_status(206)
+                .with_header("content-range", content_range)
+                .with_body("abc")
+                .create_async()
+                .await;
+            let action = GetObject::new("key", None);
+            let action = match last {
+                Some(last) => action.range(2..=last),
+                None => action.range(2..),
+            }
+            .unwrap();
+            assert!(
+                action
+                    .request(&s3, &RequestOptions::default())
+                    .await
+                    .is_ok(),
+                "{content_range}"
             );
         }
     }
