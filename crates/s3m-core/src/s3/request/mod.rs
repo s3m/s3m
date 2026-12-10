@@ -204,10 +204,15 @@ pub(crate) async fn send_request(
         file.map(|path| (path, None)),
         progress,
         throttle,
+        &mut false,
     )
     .await
 }
 
+/// Send a request, with the body read from `file` if given. `started` is set once
+/// the request is about to be sent (the headers made and the file opened): until
+/// then nothing has left.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn request_with_file(
     sender: Sender<'_>,
     url: Url,
@@ -216,6 +221,7 @@ pub(crate) async fn request_with_file(
     file: Option<(&Path, Option<blake3::Hash>)>,
     progress: Option<ProgressCallback>,
     throttle: Option<usize>,
+    started: &mut bool,
 ) -> Result<Response> {
     let headers = request_headers(headers)?;
 
@@ -235,9 +241,11 @@ pub(crate) async fn request_with_file(
         .headers(headers);
 
     if let Some((file, expected_blake3)) = file {
+        let file = File::open(file).await?;
+        *started = true;
         send_file(
             request,
-            File::open(file).await?,
+            file,
             length,
             expected_blake3,
             progress,
@@ -246,6 +254,7 @@ pub(crate) async fn request_with_file(
         )
         .await
     } else {
+        *started = true;
         send(request, sender.transport).await
     }
 }

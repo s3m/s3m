@@ -152,16 +152,15 @@ impl<'a> PutObject<'a> {
             callback
         });
 
-        let method = self.http_method()?;
-        *started = true;
         let response = request::request_with_file(
             s3.into(),
             url.clone(),
-            method,
+            self.http_method()?,
             headers,
             Some((self.file, expected_blake3)),
             progress,
             globals.throttle,
+            started,
         )
         .await?;
 
@@ -265,7 +264,7 @@ impl Action for PutObject<'_> {
     clippy::indexing_slicing,
     clippy::unnecessary_wraps
 )]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::s3::{Credentials, Region, tools};
     use secrecy::SecretString;
@@ -282,7 +281,7 @@ mod tests {
     }
 
     #[cfg(feature = "stream")]
-    pub(super) fn on_next_body_open(hook: impl FnOnce() + 'static) {
+    pub(crate) fn on_next_body_open(hook: impl FnOnce() + 'static) {
         ON_BODY_OPEN.set(Some(Box::new(hook)));
     }
 

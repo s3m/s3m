@@ -50,6 +50,8 @@ pub use self::getobjectattributes::GetObjectAttributes;
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>
 mod putobject;
 pub use self::putobject::PutObject;
+#[cfg(all(test, feature = "stream"))]
+pub(crate) use putobject::tests::on_next_body_open;
 
 // PutObject with a body read once from a reader, of a known length and SHA-256
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>

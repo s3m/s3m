@@ -1011,3 +1011,28 @@ async fn a_put_refused_before_it_was_sent_takes_its_mark_back() -> Result<()> {
     assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
     Ok(())
 }
+
+/// A PUT whose file cannot be opened once it was hashed never left: it takes back the
+/// mark it set (#122).
+#[tokio::test]
+async fn a_put_whose_file_cannot_be_opened_takes_its_mark_back() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let never = server
+        .mock("PUT", "/bucket/key")
+        .expect(0)
+        .create_async()
+        .await;
+    let fixture = Fixture::new(server.url(), b"body")?;
+    fixture.db.save_upload_id("uid")?;
+    let path = fixture.file.clone();
+    crate::s3::actions::on_next_body_open(move || {
+        let _ = std::fs::remove_file(path);
+    });
+    let mut request = fixture.request();
+    request.globals.retries = 1;
+    ensure!(upload(request).await.is_err(), "a removed file was stored");
+    never.assert_async().await;
+    ensure!(!fixture.db.abort_pending()?, "the mark stayed");
+    assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
+    Ok(())
+}
