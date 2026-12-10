@@ -1397,9 +1397,16 @@ mod tests {
     }
 
     /// Where the metadata of a pre-v2 state names this client, the file is recorded
-    /// where it is now read from, for `streams resume`; the rest of it is kept.
+    /// where it is now read from, for `streams resume`; the rest of it is kept. It is
+    /// recorded in the state's own directory, whatever id the metadata gives (#126).
     #[tokio::test]
     async fn a_moved_file_of_its_own_pre_v2_upload_is_recorded_where_it_is() {
+        for given_id in [None, Some("elsewhere")] {
+            moved_file_recorded_where_it_is(given_id).await;
+        }
+    }
+
+    async fn moved_file_recorded_where_it_is(given_id: Option<&str>) {
         use crate::stream::state::{StreamMetadata, StreamMode, load_metadata, write_metadata};
         let mut server = Server::new_async().await;
         let s3 = mock_s3(&server.url());
@@ -1427,6 +1434,14 @@ mod tests {
             mode: StreamMode::FileMultipart,
         };
         write_metadata(dir.path(), &before).unwrap();
+        if let Some(given_id) = given_id {
+            // A file edited by hand, or damaged: its id is not its directory's.
+            let file = legacy.join("state.yml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            let text = text.replace(&format!("id: {}", before.id), &format!("id: {given_id}"));
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(load_metadata(&legacy).unwrap().id, given_id);
+        }
         // Stopped at its first part: what is recorded before it is what counts.
         let refused = server
             .mock("PUT", "/bucket/key")
@@ -1449,6 +1464,11 @@ mod tests {
         assert_eq!(after.bucket, before.bucket);
         assert_eq!(after.created_at, 7);
         assert_ne!(after.updated_at, Some(7));
+        assert_eq!(after.id, before.id);
+        if let Some(given_id) = given_id {
+            let elsewhere = crate::stream::state::state_dir(dir.path(), given_id);
+            assert!(!elsewhere.exists(), "{}", elsewhere.display());
+        }
     }
 
     /// A state db that already holds a completed multipart upload of this file to `key`.
