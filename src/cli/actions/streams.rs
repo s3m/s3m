@@ -379,7 +379,8 @@ async fn refuse_unowned_after_a_store(
         "Stream state {id} cannot be told to be this client's, and the object may have \
          been stored since its upload was started, so it is not resumed: upload the file \
          again (s3m <file> <host>/<bucket>/<key>). If the upload is not of another client, \
-         abort it with `{abort}`{}",
+         abort it with `{abort}`, then delete {}{}",
+        db.path().display(),
         unanswered.map_or_else(String::new, |error| format!(
             " (the server could not say whether it has the object: {error})"
         ))
@@ -1184,8 +1185,12 @@ mod resume_unowned_tests {
     /// (#123, #127).
     #[tokio::test]
     async fn an_upload_that_may_be_another_clients_is_resumed_only_where_nothing_is_stored() {
-        for (ours, status, refused) in [(true, 200, false), (false, 200, true), (false, 404, false)]
-        {
+        for (ours, status, refused) in [
+            (true, 200, false),
+            (false, 200, true),
+            (false, 404, false),
+            (false, 403, true),
+        ] {
             let mut server = mockito::Server::new_async().await;
             let s3 = S3::new(
                 &Credentials::new("AKIA", &SecretString::new("secret".into())),
@@ -1242,6 +1247,13 @@ mod resume_unowned_tests {
                     "{error}"
                 );
                 assert!(!error.contains("  "), "{error}");
+                assert!(error.contains("then delete "), "{error}");
+                assert_eq!(
+                    error.contains("could not say whether it has the object"),
+                    status == 403,
+                    "{error}"
+                );
+                assert!(!error.contains("\n)"), "{error}");
             }
             head.assert_async().await;
         }

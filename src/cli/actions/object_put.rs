@@ -392,7 +392,7 @@ async fn state_for(
             "note: the multipart upload {upload_id} saved in {} cannot be told to be this \
              client's, and the object may have been stored since it was started: it is kept \
              as it is, not resumed, and the file goes in a new upload. If it is not of \
-             another client, abort it with `{abort}`",
+             another client, abort it with `{abort}`, then delete {0}",
             db.path().display()
         );
     }
@@ -445,7 +445,7 @@ pub(crate) async fn no_object_at(s3: &S3, key: &str) -> std::result::Result<bool
     match actions::HeadObject::new(key, None).request(s3).await {
         Ok(_) => Ok(false),
         Err(error) if error.is_not_found() => Ok(true),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error.to_string().trim().to_owned()),
     }
 }
 

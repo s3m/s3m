@@ -679,6 +679,17 @@ fn test_streams_resume_checks_keys_unless_unsigned() {
         assert_eq!(output.status.code(), Some(1), "{stderr}");
         assert!(!stderr.contains("has no access_key"), "{stderr}");
         assert!(stderr.contains("127.0.0.1:1"), "{stderr}");
+        // Unsigned, the client is not the one the saved key names: the upload is
+        // resumed only where the server says no object is there, and it cannot say
+        // (#123, #127).
+        assert!(
+            stderr.contains("cannot be told to be this client's"),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("the server could not say whether it has the object"),
+            "{stderr}"
+        );
     }
 }
 
