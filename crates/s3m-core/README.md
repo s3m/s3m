@@ -223,11 +223,16 @@ upload of another route is looked up with `ListParts` before a part is sent;
 names another upload, and a lookup that may be answered otherwise when it is
 sent again (`s3::Error::may_change`) is a plain error. `upload_multipart`
 refuses a `Db` saved for another key than the request's (`Db::saved_key`)
-before it sends anything. `upload` records that the multipart upload saved in
-its `Db` is replaced as soon as the server accepts the PUT
-(`Db::mark_replaced`). A multipart completion is recorded with its upload id
+before it sends anything. `upload` refuses a `Db` saved for another key too, and records that
+the multipart upload saved in its `Db` is replaced before the PUT is sent
+(`Db::mark_replaced`), taking it back when the server refuses the PUT
+(`Db::clear_abort_pending`). A multipart completion is recorded with its upload id
 (`Db::save_completion`, in the tree `stream::db::DB_COMPLETED`), and
-`Db::may_be_open` says whether the upload saved in a `Db` may still be open.
+`Db::may_be_open` says whether the upload saved in a `Db` may still be open. A
+single PUT of 0.24.0 did not abort the multipart upload it replaced, and 0.25.0
+and 0.26.0 abort it only after saving the `ETag`: a state of those releases with
+an upload id beside an `ETag` that is not a multipart one counts as possibly
+open.
 
 `RequestOptions::set_retries` now keeps at least one attempt and caps values
 above `u32::MAX`, instead of silently falling back to 3. The retry count is a

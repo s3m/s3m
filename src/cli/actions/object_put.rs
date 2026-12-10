@@ -531,8 +531,8 @@ async fn cached_upload_still_current(s3: &S3, key: &str, db: &Db) -> Result<Opti
     }
 
     // The object changed: forget its ETag. A multipart upload whose abort is still
-    // pending is kept, so that it is aborted after this run's upload.
-    if db.abort_pending()? {
+    // pending, or that may still be open, is kept: it is the only record of it (#117).
+    if db.abort_pending()? || db.may_be_open()? {
         db.forget_etag()?;
     } else {
         db.forget_upload()?;
@@ -1349,7 +1349,7 @@ mod tests {
     fn completed_upload(s3: &S3, dir: &TempDir, etag: &str) -> Db {
         let db = Db::new(s3, "key", "checksum", 1, dir.path()).unwrap();
         db.save_upload_id("completed-upload-id").unwrap();
-        db.save_etag(etag).unwrap();
+        db.save_completion("completed-upload-id", etag).unwrap();
         db
     }
 
@@ -1405,6 +1405,19 @@ mod tests {
         assert_eq!(db.check().unwrap(), None);
         // The completed upload id must go too, or the re-upload resumes a finished upload.
         assert_eq!(db.upload_id().unwrap(), None);
+
+        // One that may still be open stays: its id is the only record of it (#117).
+        let dir = TempDir::new().unwrap();
+        let db = Db::new(&s3, "key", "checksum", 1, dir.path()).unwrap();
+        db.save_upload_id("open-upload-id").unwrap();
+        db.save_etag("\"0123456789abcdef0123456789abcdef\"")
+            .unwrap();
+        assert_eq!(
+            cached_upload_still_current(&s3, "key", &db).await.unwrap(),
+            None
+        );
+        assert_eq!(db.check().unwrap(), None);
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("open-upload-id"));
     }
 
     #[tokio::test]
