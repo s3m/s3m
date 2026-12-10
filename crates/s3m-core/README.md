@@ -218,7 +218,16 @@ upload is gone, or aborted. For any other, `upload_multipart` keeps the state an
 returns `upload_multipart::UploadKept`, and `Db::own` opens the state of the
 client's own route alone, to upload the file again. A state whose upload was
 replaced and is to be aborted (`Db::abort_pending`) is not resumed. A saved
-upload of another route is looked up with `ListParts` before a part is sent.
+upload of another route is looked up with `ListParts` before a part is sent;
+`UploadKept` is also returned when that lookup is refused, cannot be read, or
+names another upload, and a lookup that may be answered otherwise when it is
+sent again (`s3::Error::may_change`) is a plain error. `upload_multipart`
+refuses a `Db` saved for another key than the request's (`Db::saved_key`)
+before it sends anything. `upload` records that the multipart upload saved in
+its `Db` is replaced as soon as the server accepts the PUT
+(`Db::mark_replaced`). A multipart completion is recorded with its upload id
+(`Db::save_completion`, in the tree `stream::db::DB_COMPLETED`), and
+`Db::may_be_open` says whether the upload saved in a `Db` may still be open.
 
 `RequestOptions::set_retries` now keeps at least one attempt and caps values
 above `u32::MAX`, instead of silently falling back to 3. The retry count is a

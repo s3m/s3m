@@ -99,7 +99,12 @@ pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
     if db.contains_key(format!("abort {key}"))? {
         return Ok(true);
     }
-    if db.open_tree(super::db::DB_COMPLETED)?.get(key)? == Some(upload_id) {
+    // Looked at without making it: a listing does not write a state.
+    let recorded = db
+        .tree_names()
+        .iter()
+        .any(|name| name == super::db::DB_COMPLETED.as_bytes());
+    if recorded && db.open_tree(super::db::DB_COMPLETED)?.get(key)? == Some(upload_id) {
         return Ok(false);
     }
     if !is_complete(db, key)? {

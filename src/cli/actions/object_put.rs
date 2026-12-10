@@ -277,7 +277,7 @@ async fn handle_standard_file_upload(
     // object (an earlier release did not abort the upload a single PUT replaced, or a
     // completion stopped half way) is to be aborted, never forgotten (#117).
     if db.is_own(s3) && db.cached_etag()?.is_some() && !db.abort_pending()? && db.may_be_open()? {
-        db.mark_abort_pending()?;
+        abort_presumed_open(s3, &request.host, &request.key, &db).await?;
     }
 
     if let Some(etag) = cached_upload_still_current(s3, &request.key, &db).await? {
@@ -473,6 +473,35 @@ async fn abort_replaced_multipart_upload(s3: &S3, host: &str, key: &str, db: &Db
         eprintln!(
             "warning: could not clear the state of aborted multipart upload {upload_id} ({error})"
         );
+    }
+}
+
+/// Abort a multipart upload of the client's own that is only presumed open: a state of
+/// an earlier release keeps its id beside an `ETag` that does not say it was completed
+/// (#117). Aborted, or gone, it is forgotten. An answer that may change stops the
+/// command, with the state as it was. A refusal does not block the upload of the file
+/// for good: the upload may well be gone, so it is said, with the command that aborts
+/// it, and the run goes on.
+async fn abort_presumed_open(s3: &S3, host: &str, key: &str, db: &Db) -> Result<()> {
+    let Some(upload_id) = db.upload_id()? else {
+        return Ok(());
+    };
+    let abort = actions::AbortMultipartUpload::new(key, &upload_id);
+    match abort.request_if_open(s3).await {
+        Ok(()) => db.forget_multipart_upload(),
+        Err(error) if error.may_change() => Err(anyhow!(
+            "could not abort multipart upload {upload_id}, which an earlier release left \
+             open ({error}): nothing was uploaded; run the upload again"
+        )),
+        Err(error) => {
+            let command = abort.command(host, s3.bucket().unwrap_or_default());
+            eprintln!(
+                "warning: could not abort multipart upload {upload_id}, which an earlier \
+                 release may have left open ({error}). If it is open, abort it with \
+                 `{command}`"
+            );
+            Ok(())
+        }
     }
 }
 
@@ -1127,6 +1156,60 @@ mod tests {
         let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
         assert_eq!(db.upload_id().unwrap(), None);
         assert!(!db.abort_pending().unwrap());
+    }
+
+    /// An upload only presumed open whose abort the server refuses does not block the
+    /// file for good: it is said, and the run goes on (here the object is current). An
+    /// answer that may change stops the run before anything else is sent, with the
+    /// state as it was (#117).
+    #[tokio::test]
+    async fn an_upload_presumed_open_whose_abort_is_refused_does_not_block() {
+        for (status, goes_on) in [(403, true), (503, false)] {
+            let mut server = Server::new_async().await;
+            let s3 = mock_s3(&server.url());
+            let dir = TempDir::new().unwrap();
+            let (request, local_file, legacy, _) = unclaimed_legacy_upload(&s3, &dir, 4);
+            std::fs::remove_dir_all(&legacy).unwrap();
+            let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+            let etag = "\"0123456789abcdef0123456789abcdef\"";
+            {
+                let db = Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap();
+                db.save_upload_id("upload-1").unwrap();
+                db.save_etag(etag).unwrap();
+            }
+            let abort = server
+                .mock("DELETE", "/bucket/key")
+                .match_query(mockito::Matcher::UrlEncoded(
+                    "uploadId".into(),
+                    "upload-1".into(),
+                ))
+                .with_status(status)
+                .with_body("<Error><Code>Refused</Code><Message>no</Message></Error>")
+                .expect_at_least(1)
+                .create_async()
+                .await;
+            let head = server
+                .mock("HEAD", "/bucket/key")
+                .with_header("etag", etag)
+                .expect(usize::from(goes_on))
+                .create_async()
+                .await;
+            let mtime = local_file.mtime;
+            let result = super::handle_standard_file_upload(
+                &s3,
+                request,
+                super::GlobalArgs::new(),
+                local_file,
+            )
+            .await;
+            assert_eq!(result.is_ok(), goes_on, "{status}: {result:?}");
+            abort.assert_async().await;
+            head.assert_async().await;
+            let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+            assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+            assert_eq!(db.cached_etag().unwrap().as_deref(), Some(etag));
+            assert!(!db.abort_pending().unwrap());
+        }
     }
 
     /// A multipart upload whose abort is pending was replaced by another upload of

@@ -650,6 +650,23 @@ mod tests {
         assert!(has_upload_id(db.db()).unwrap(), "forgotten with its upload");
     }
 
+    /// Telling whether an upload may be open writes nothing: a state of an earlier
+    /// release is not given the tree of completions (#117).
+    #[test]
+    fn a_listing_adds_no_tree_to_a_state() {
+        let dir = tempdir().unwrap();
+        let (db, _) = fixture_db(false, "listed", dir.path());
+        db.save_upload_id("uid").unwrap();
+        db.save_etag("\"plain\"").unwrap();
+        assert!(has_upload_id(db.db()).unwrap());
+        assert!(
+            !db.db()
+                .tree_names()
+                .iter()
+                .any(|name| name == crate::stream::db::DB_COMPLETED.as_bytes())
+        );
+    }
+
     mod legacy_tests;
 
     fn legacy_db(id: &str, base: &Path) -> Db {
@@ -992,11 +1009,11 @@ mod tests {
         }
     }
 
-    /// A single PUT of a release before 0.27.0 saved its `ETag` beside the multipart
-    /// upload it replaced, with or without its parts, and did not abort it:
-    /// `streams clean` keeps that state, the only record of the upload (#117). A
-    /// completed upload has no part left and the `ETag` of a multipart upload, and is
-    /// removed.
+    /// A single PUT of 0.24.0 (or of 0.25.0 or 0.26.0 stopped before its abort) saved
+    /// its `ETag` beside the multipart upload it replaced, with or without its parts,
+    /// and did not abort it: `streams clean` keeps that state, the only record of the
+    /// upload (#117). A completed upload has no part left and the `ETag` of a multipart
+    /// upload, and is removed.
     #[test]
     fn test_clean_keeps_an_upload_a_single_put_left_open() {
         for legacy in [true, false] {
