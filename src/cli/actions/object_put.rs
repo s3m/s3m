@@ -389,7 +389,12 @@ impl InParts<'_> {
     async fn run(&self, db: Db) -> Result<String> {
         match self.attempt(&db).await {
             Err(error) if error.is::<UploadKept>() && !db.is_own(self.s3) => {
-                log::warn!("{error}");
+                if !self.request.quiet {
+                    eprintln!(
+                        "note: {error}\nThe file is uploaded in a new multipart upload; the \
+                         saved one is left as it is (`s3m streams` lists it)."
+                    );
+                }
                 drop(db);
                 let own = Db::own(
                     self.s3,
@@ -945,48 +950,59 @@ mod tests {
     }
 
     /// An upload this client cannot tell is its own, that the server says it does not
-    /// have, keeps its saved state (#115) and has nothing sent to it (#116); the file
-    /// is uploaded in the state of the client's own route, which the next run takes.
+    /// have, or will not say it has, keeps its saved state (#115) and has nothing sent
+    /// to it (#116); the file is uploaded in the state of the client's own route, which
+    /// the next run takes.
     #[tokio::test]
-    async fn an_upload_gone_from_here_that_is_not_its_own_is_left_for_a_new_one() {
-        let mut server = Server::new_async().await;
-        let s3 = mock_s3(&server.url());
-        let dir = TempDir::new().unwrap();
-        let (request, local_file, legacy, key) =
-            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
-        let lookup = server
-            .mock("GET", "/bucket/key")
-            .match_query(mockito::Matcher::UrlEncoded(
-                "uploadId".into(),
-                "upload-1".into(),
-            ))
-            .with_status(404)
-            .with_body(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>NoSuchUpload</Code>\
-                 <Message>gone</Message></Error>",
+    async fn an_upload_not_known_here_that_is_not_its_own_is_left_for_a_new_one() {
+        for (status, code) in [
+            (404, "NoSuchUpload"),
+            (403, "AccessDenied"),
+            (501, "NotImplemented"),
+        ] {
+            let mut server = Server::new_async().await;
+            let s3 = mock_s3(&server.url());
+            let dir = TempDir::new().unwrap();
+            let (request, local_file, legacy, key) =
+                unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+            let lookup = server
+                .mock("GET", "/bucket/key")
+                .match_query(mockito::Matcher::UrlEncoded(
+                    "uploadId".into(),
+                    "upload-1".into(),
+                ))
+                .with_status(status)
+                .with_body(format!(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Error><Code>{code}</Code>\
+                     <Message>no</Message></Error>"
+                ))
+                .expect(1)
+                .create_async()
+                .await;
+            let mut expected = serve_new_upload(&mut server).await;
+            expected.extend(untouched(&mut server).await);
+            let (mtime, path) = (local_file.mtime, local_file.path.clone());
+            let report = super::handle_standard_file_upload(
+                &s3,
+                request,
+                super::GlobalArgs::new(),
+                local_file,
             )
-            .expect(1)
-            .create_async()
-            .await;
-        let mut expected = serve_new_upload(&mut server).await;
-        expected.extend(untouched(&mut server).await);
-        let (mtime, path) = (local_file.mtime, local_file.path.clone());
-        let report =
-            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
-                .await
-                .unwrap();
-        assert!(report.contains("new-2"), "{report}");
-        lookup.assert_async().await;
-        for mock in expected {
-            mock.assert_async().await;
+            .await
+            .unwrap();
+            assert!(report.contains("new-2"), "{code}: {report}");
+            lookup.assert_async().await;
+            for mock in expected {
+                mock.assert_async().await;
+            }
+            kept(&legacy, key);
+            let checksum = super::blake3_checksum(&path, true).unwrap();
+            let own = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+            assert_eq!(own.cached_etag().unwrap().as_deref(), Some("\"new-2\""));
+            drop(own);
+            let next = Db::new(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+            assert!(next.is_own(&s3));
         }
-        kept(&legacy, key);
-        let checksum = super::blake3_checksum(&path, true).unwrap();
-        let own = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
-        assert_eq!(own.cached_etag().unwrap().as_deref(), Some("\"new-2\""));
-        drop(own);
-        let next = Db::new(&s3, "key", &checksum, mtime, dir.path()).unwrap();
-        assert!(next.is_own(&s3));
     }
 
     /// A multipart upload whose abort is pending was replaced by another upload of

@@ -613,18 +613,24 @@ async fn confirm_upload_is_here(s3: &S3, key: &str, upload_id: &str, db: &Db) ->
     let mut lookup = actions::ListParts::new(key, upload_id);
     lookup.max_parts = Some("1".to_string());
     match lookup.request(s3).await {
-        Ok(listed) if listed.upload_id == upload_id => Ok(()),
-        Ok(_) => Err(anyhow!(
-            "the server answered the lookup of multipart upload {upload_id} with another \
-             upload: no part was sent, and its saved state was kept"
-        )),
+        Ok(listed) if listed.upload_id.trim() == upload_id => Ok(()),
+        Ok(_) => Err(UploadKept {
+            message: format!(
+                "the server answered the lookup of multipart upload {upload_id} with another \
+                 upload: no part was sent, and its saved state was kept"
+            ),
+        }
+        .into()),
         Err(error) if upload_is_gone(&error, false) => {
             Err(forget_gone_upload(s3, db, &error.to_string()))
         }
-        Err(error) => Err(anyhow!(
-            "could not ask the server whether it has multipart upload {upload_id} ({error}): \
-             no part was sent, and its saved state was kept"
-        )),
+        Err(error) => Err(UploadKept {
+            message: format!(
+                "could not ask the server whether it has multipart upload {upload_id} \
+                 ({error}): no part was sent, and its saved state was kept"
+            ),
+        }
+        .into()),
     }
 }
 
@@ -928,7 +934,12 @@ pub(crate) fn started_here(s3: &S3, db: &Db) -> bool {
 fn forget_gone_upload(s3: &S3, db: &Db, answer: &str) -> anyhow::Error {
     if !started_here(s3, db) {
         return UploadKept {
-            answer: answer.to_owned(),
+            message: format!(
+                "the server has no such multipart upload, but the host's endpoint, bucket or \
+                 keys are not the ones this upload was started with, so its saved state was \
+                 kept. To resume or abort it, give the host the settings it was started \
+                 with.\n{answer}"
+            ),
         }
         .into();
     }
@@ -950,22 +961,17 @@ fn forget_gone_upload(s3: &S3, db: &Db, answer: &str) -> anyhow::Error {
 /// upload was started on, so the state is kept as it is. A caller that uploads the
 /// file again does so in the state of its own route ([`Db::own`]), which leaves this
 /// one alone.
+///
+/// The same when the server is not known to have the upload: it was asked before
+/// any part was sent, and refused to say, or answered about another (#116).
 #[derive(Debug)]
 pub struct UploadKept {
-    /// The server's answer.
-    answer: String,
+    message: String,
 }
 
 impl std::fmt::Display for UploadKept {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "the server has no such multipart upload, but the host's endpoint, bucket or \
-             keys are not the ones this upload was started with, so its saved state was \
-             kept. To resume or abort it, give the host the settings it was started \
-             with.\n{}",
-            self.answer
-        )
+        f.write_str(&self.message)
     }
 }
 
