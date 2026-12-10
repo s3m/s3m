@@ -430,6 +430,22 @@ impl Db {
         Self::open(&state_dir, state_key)
     }
 
+    /// Whether the state [`Db::own`] gives is there, looked at without making it.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` if the directory cannot be looked at.
+    pub fn own_exists(
+        s3: &S3,
+        key: &str,
+        checksum: &str,
+        mtime: u128,
+        path: &Path,
+    ) -> Result<bool> {
+        let state_key = format!("{} {key} {mtime}", s3.upload_host());
+        Ok(Self::destination_dir(path, checksum, &state_key).try_exists()?)
+    }
+
     /// Whether `s3` can tell that the upload saved here was started with it: a state
     /// of its own route, or a pre-v2 state whose metadata names this key with its
     /// bucket. Only such an upload is cleared, aborted or replaced by it (#115); any
@@ -437,6 +453,16 @@ impl Db {
     #[must_use]
     pub fn is_own(&self, s3: &S3) -> bool {
         crate::stream::upload_multipart::started_here(s3, self)
+    }
+
+    /// In a pre-v2 state that is the client's own ([`Db::is_own`]), record that this
+    /// release took it up for the route of `s3`, unless a route is on record already;
+    /// nothing in a v2 state, whose key names it.
+    pub(crate) fn claim_route(&self, s3: &S3) -> Result<()> {
+        if self.pre_v2() && self.is_own(s3) {
+            legacy::claim_route(&self.storage, &self.key, s3)?;
+        }
+        Ok(())
     }
 
     /// Whether what this release recorded here is of the route of `s3`: in a v2 state,

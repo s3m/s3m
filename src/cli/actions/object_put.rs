@@ -375,8 +375,33 @@ fn state_for(
     db: Db,
     multipart: bool,
 ) -> Result<Db> {
-    if db.is_own(s3) || (multipart && !db.abort_pending()?) {
+    if db.is_own(s3) {
         return Ok(db);
+    }
+    // A saved upload this client cannot tell is its own is resumed only while nothing
+    // says the object was stored since it was started: not when an object is on
+    // record beside it (a single PUT replaced it, #127), nor once the client's own
+    // route has a state of the file (its upload may have stored the object, its
+    // answer lost, #123). Completing it then would put back what it was created
+    // with.
+    let own_exists = Db::own_exists(
+        s3,
+        &request.key,
+        checksum,
+        local_file.mtime,
+        &request.s3m_dir,
+    )?;
+    if multipart && !db.abort_pending()? && db.check()?.is_none() && !own_exists {
+        return Ok(db);
+    }
+    if multipart
+        && !request.quiet
+        && let Some(upload_id) = db.upload_id()?
+    {
+        eprintln!(
+            "note: the multipart upload {upload_id} saved in {} may have been started by              another client, so it is kept as it is and not resumed; the file goes in a new              upload",
+            db.path().display()
+        );
     }
     // Let go of it first: another client may be waiting to open it. Nothing of it
     // goes with the file, not its ETag either: what it says is of the route it was
@@ -1506,6 +1531,75 @@ mod tests {
             },
         )
         .unwrap();
+    }
+
+    /// A saved upload this client cannot tell is its own is not resumed, and kept as it
+    /// is, where the object may have been stored since: an object is on record beside
+    /// it, in a state taken up for another route (#127), or the client's own route has a
+    /// state of the file, which an upload whose answer was lost may have left empty
+    /// (#123). Completing it would put back what it was created with.
+    #[tokio::test]
+    async fn an_upload_that_may_be_another_clients_is_not_completed_over_a_newer_object() {
+        use mockito::Matcher;
+        for case in ["object beside it", "own state"] {
+            let mut server = Server::new_async().await;
+            let s3 = mock_s3(&server.url());
+            let dir = TempDir::new().unwrap();
+            let (request, local_file, legacy, key) =
+                unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+            let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+            if case == "object beside it" {
+                names_this_client(&dir, &legacy, &key, &local_file);
+                let db = Db::open_existing(&legacy, key.clone()).unwrap();
+                db.db().insert(format!("etag {key}"), "\"single\"").unwrap();
+                db.db()
+                    .open_tree(crate::stream::db::DB_ROUTES)
+                    .unwrap()
+                    .insert(key.as_bytes(), "v2-another-route")
+                    .unwrap();
+                db.flush().unwrap();
+            } else {
+                drop(Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap());
+            }
+            let old = Matcher::UrlEncoded("uploadId".into(), "upload-1".into());
+            let untouched: Vec<_> = [
+                ("GET", old.clone()),
+                ("PUT", old.clone()),
+                ("POST", old.clone()),
+                ("DELETE", old),
+            ]
+            .into_iter()
+            .map(|(method, query)| {
+                server
+                    .mock(method, "/bucket/key")
+                    .match_query(query)
+                    .expect(0)
+            })
+            .collect();
+            let mut mocks = Vec::new();
+            for mock in untouched {
+                mocks.push(mock.create_async().await);
+            }
+            let expected = serve_new_upload(&mut server).await;
+            let report = super::handle_standard_file_upload(
+                &s3,
+                request,
+                super::GlobalArgs::new(),
+                local_file,
+            )
+            .await
+            .unwrap();
+            assert!(report.contains("new-2"), "{case}: {report}");
+            for mock in mocks.into_iter().chain(expected) {
+                mock.assert_async().await;
+            }
+            let db = Db::open_existing(&legacy, key).unwrap();
+            assert_eq!(
+                db.upload_id().unwrap().as_deref(),
+                Some("upload-1"),
+                "{case}"
+            );
+        }
     }
 
     /// The upload retired in a pre-v2 state is asked about by the route the state was

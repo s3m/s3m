@@ -71,6 +71,9 @@ pub async fn upload_multipart(request: MultipartUploadRequest<'_>) -> Result<Str
     }
     // One upload of a state at a time, a single PUT included (#115).
     let _replacing = request.sdb.replacing().await;
+    // A pre-v2 state opened by its directory (`streams resume`) is recorded as taken up
+    // for this route as well, where it is this client's (#127).
+    request.sdb.claim_route(request.s3)?;
     let source = check_source_size(&request).await?;
 
     log::debug!(
@@ -2216,6 +2219,65 @@ mod tests {
         );
         assert_eq!(report.unwrap(), "ETag: \"done-3\"");
         assert!(held, "the state was free while the upload was on its way");
+    }
+
+    /// A pre-v2 state opened by its directory, as `streams resume` does, whose metadata
+    /// names this client, is recorded as taken up for its route when an upload starts
+    /// there: the receipt it leaves is then taken up by the next `put` (#127).
+    #[tokio::test]
+    async fn a_pre_v2_state_resumed_by_its_directory_records_its_route() {
+        for named in [true, false] {
+            resumed_by_its_directory(named).await;
+        }
+    }
+
+    /// `named`: the metadata names this client; without it, the state is not its own,
+    /// and no route is recorded for it.
+    async fn resumed_by_its_directory(named: bool) {
+        use crate::stream::state::{StreamMetadata, StreamMode, write_metadata};
+        let server = Server::new_async().await;
+        let s3 = S3::new(
+            &Credentials::new("AKIA", &SecretString::new("secret".into())),
+            &Region::custom("us-east-1", server.url()),
+            Some("bucket".to_string()),
+            false,
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let state_dir = crate::stream::state::state_dir(dir.path(), "checksum");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let key = format!("{} key 1", &s3.hash()[..8]);
+        let metadata = StreamMetadata {
+            version: 1,
+            id: "checksum".into(),
+            host: "s3".into(),
+            bucket: "bucket".into(),
+            key: "key".into(),
+            source_path: file.path().to_owned(),
+            checksum: "checksum".into(),
+            file_size: 10,
+            file_mtime: 1,
+            part_size: 4,
+            db_key: key.clone(),
+            created_at: 1,
+            updated_at: Some(1),
+            pipe: false,
+            compress: false,
+            encrypt: false,
+            mode: StreamMode::FileMultipart,
+        };
+        if named {
+            write_metadata(dir.path(), &metadata).unwrap();
+        }
+        let db = Db::open_existing(&state_dir, key.clone()).unwrap();
+        db.save_upload_id("uid").unwrap();
+        assert!(!db.recorded_for(&s3).unwrap());
+        // Nothing is served: the upload fails, after the state is taken up.
+        let _ = upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path())).await;
+        assert_eq!(db.recorded_for(&s3).unwrap(), named);
+        let routes = db.db().open_tree(crate::stream::db::DB_ROUTES).unwrap();
+        assert_eq!(routes.get(key.as_bytes()).unwrap().is_some(), named);
     }
 
     const COMPLETED_3: &str = "<CompleteMultipartUploadResult><Location>l</Location><Bucket>bucket</Bucket><Key>key</Key><ETag>\"done-3\"</ETag></CompleteMultipartUploadResult>";
