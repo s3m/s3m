@@ -62,7 +62,7 @@ async fn assert_digest_rejection(code: &str, checked: bool, rewrite: bool) {
     let result = if checked {
         let digest = blake3::hash(b"original").to_hex();
         action
-            .request_checked(&s3, options, 8, digest.as_str())
+            .request_checked(&s3, options, 8, digest.as_str(), &mut false)
             .await
             .map(|(headers, _)| headers)
     } else {

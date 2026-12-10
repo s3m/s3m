@@ -68,11 +68,14 @@ impl<'a> PutObject<'a> {
     ///
     /// Will return `Err` if can not make the request
     pub async fn request(self, s3: &S3, globals: RequestOptions) -> Result<BTreeMap<&str, String>> {
-        self.send(s3, globals, None)
+        self.send(s3, globals, None, &mut false)
             .await
             .map(|(headers, _)| headers)
     }
 
+    /// Like [`Self::request`], for a file whose size and BLAKE3 digest were taken
+    /// before. `started` is set once the request is about to be sent: until then (the
+    /// file read, hashed and found as it was, and the request signed) nothing has left.
     #[cfg(feature = "stream")]
     pub(crate) async fn request_checked(
         self,
@@ -80,8 +83,10 @@ impl<'a> PutObject<'a> {
         globals: RequestOptions,
         file_size: u64,
         file_blake3: &str,
+        started: &mut bool,
     ) -> Result<(BTreeMap<&'static str, String>, Option<Checksum>)> {
-        self.send(s3, globals, Some((file_size, file_blake3))).await
+        self.send(s3, globals, Some((file_size, file_blake3)), started)
+            .await
     }
 
     async fn digests(
@@ -125,6 +130,7 @@ impl<'a> PutObject<'a> {
         s3: &S3,
         globals: RequestOptions,
         source: Option<(u64, &str)>,
+        started: &mut bool,
     ) -> Result<(BTreeMap<&'static str, String>, Option<Checksum>)> {
         let (sha, md5, length, expected_blake3) = if let Some((size, digest)) = source {
             let (sha, md5, length, digest) = self.digests(size, digest).await?;
@@ -146,10 +152,12 @@ impl<'a> PutObject<'a> {
             callback
         });
 
+        let method = self.http_method()?;
+        *started = true;
         let response = request::request_with_file(
             s3.into(),
             url.clone(),
-            self.http_method()?,
+            method,
             headers,
             Some((self.file, expected_blake3)),
             progress,

@@ -983,3 +983,31 @@ async fn the_mark_of_a_replaced_upload_by_the_answer() -> Result<()> {
     }
     Ok(())
 }
+
+/// A PUT refused before it was sent (the file found changed since it was hashed)
+/// replaced nothing: it takes back the mark it set, and the multipart upload stays to
+/// be resumed (#122).
+#[tokio::test]
+async fn a_put_refused_before_it_was_sent_takes_its_mark_back() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let never = server
+        .mock("PUT", "/bucket/key")
+        .expect(0)
+        .create_async()
+        .await;
+    let fixture = Fixture::new(server.url(), b"body")?;
+    fixture.db.save_upload_id("uid")?;
+    // The same size, other bytes: only the hash before the request tells.
+    std::fs::write(&fixture.file, b"BODY")?;
+    let mut request = fixture.request();
+    request.globals.retries = 1;
+    let error = upload(request)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a changed file was stored"))?;
+    assert!(error.to_string().contains("changed"), "{error}");
+    never.assert_async().await;
+    ensure!(!fixture.db.abort_pending()?, "the mark stayed");
+    assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
+    Ok(())
+}

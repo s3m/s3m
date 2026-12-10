@@ -61,8 +61,14 @@ pub async fn upload(request: UploadRequest<'_>) -> Result<String> {
     let marked = own && request.sdb.mark_replaced()?;
     let mut maybe_stored = false;
     let result = put_and_record(&request, own, &mut maybe_stored).await;
-    if result.is_err() && marked && !maybe_stored {
-        request.sdb.clear_abort_pending()?;
+    // The PUT's own error is the one reported: a mark that cannot be taken back stays,
+    // and the upload is aborted, not resumed, by the next run.
+    if result.is_err()
+        && marked
+        && !maybe_stored
+        && let Err(error) = request.sdb.clear_abort_pending()
+    {
+        log::warn!("could not take back the mark of the upload to be aborted: {error}");
     }
     result
 }
@@ -81,11 +87,13 @@ async fn put_and_record(
     let mut attempt = 1;
     let (response, checksum) = loop {
         let source = source_before_attempt(request).await?;
-        let answer = put_object(request, progress.as_ref()).await;
-        // Only a redirect or a refusal (3xx, 4xx), or a request that surely never
-        // left, stored nothing.
-        if !matches!(&answer, Err(error) if error.nothing_sent()
-            || error.status().is_some_and(|status| (300..500).contains(&status)))
+        let (answer, started) = put_object(request, progress.as_ref()).await;
+        // Only a redirect or a refusal (3xx, 4xx), or a request that was never sent
+        // (the file found changed or unreadable before, the request not made) or
+        // surely never left, stored nothing.
+        if started
+            && !matches!(&answer, Err(error) if error.nothing_sent()
+                || error.status().is_some_and(|status| (300..500).contains(&status)))
         {
             *maybe_stored = true;
         }
@@ -160,9 +168,24 @@ fn is_retryable(error: &Error) -> bool {
     }
 }
 
+/// Send one attempt of the PUT. Returns its answer, and whether the request was
+/// started: until then nothing has left.
 async fn put_object(
     request: &UploadRequest<'_>,
     progress: Option<&ProgressBar>,
+) -> (
+    crate::s3::error::Result<(BTreeMap<&'static str, String>, Option<Checksum>)>,
+    bool,
+) {
+    let mut started = false;
+    let answer = send_attempt(request, progress, &mut started).await;
+    (answer, started)
+}
+
+async fn send_attempt(
+    request: &UploadRequest<'_>,
+    progress: Option<&ProgressBar>,
+    started: &mut bool,
 ) -> crate::s3::error::Result<(BTreeMap<&'static str, String>, Option<Checksum>)> {
     let (sender, receiver) = progress.map(|_| unbounded_channel()).unzip();
     let send = actions::PutObject::new(
@@ -179,6 +202,7 @@ async fn put_object(
         request.globals.clone(),
         request.file_size,
         request.file_blake3,
+        started,
     );
 
     // Dropping this attempt's receiver keeps any late body updates off the next attempt's bar.
