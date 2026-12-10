@@ -347,11 +347,17 @@ async fn handle_standard_file_upload(
         additional_checksum,
         globals,
     })
-    .await?;
+    .await;
 
-    abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
+    // Whatever came of the PUT, the upload it marked as replaced is aborted now: when
+    // the PUT failed after the object may have been stored (the file changed while it
+    // was read, an answer that cannot be read), the next run of the file may be in
+    // another state and never find it (#122).
+    if etag.is_ok() || db.abort_pending()? {
+        abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
+    }
 
-    Ok(etag)
+    etag
 }
 
 /// The state an upload goes in: the one [`Db::new`] gives, unless that is not the
@@ -1033,10 +1039,16 @@ mod tests {
             }
             .create_async()
             .await;
+            // Stored, whatever the command says: the replaced upload is aborted now.
+            let aborted = matches!(case, "stored" | "unreadable");
             let abort = server
-                .mock("DELETE", mockito::Matcher::Any)
-                .match_query(mockito::Matcher::Any)
-                .expect(0)
+                .mock("DELETE", "/bucket/key")
+                .match_query(mockito::Matcher::UrlEncoded(
+                    "uploadId".into(),
+                    "upload-1".into(),
+                ))
+                .with_status(204)
+                .expect(usize::from(aborted))
                 .create_async()
                 .await;
             let mtime = local_file.mtime;
@@ -1055,8 +1067,9 @@ mod tests {
             put.assert_async().await;
             abort.assert_async().await;
             let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
-            assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
-            assert_eq!(db.abort_pending().unwrap(), case != "refused", "{case}");
+            let saved = (!aborted).then_some("upload-1");
+            assert_eq!(db.upload_id().unwrap().as_deref(), saved, "{case}");
+            assert_eq!(db.abort_pending().unwrap(), case == "stopped", "{case}");
             assert_eq!(db.cached_etag().unwrap(), None);
         }
     }
