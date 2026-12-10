@@ -25,6 +25,44 @@ pub struct ApiError {
     pub details: String,
 }
 
+impl ApiError {
+    /// Whether the server is busy or failing for a while, so that the same request may
+    /// be answered otherwise later: the request is sent again for it. Not a redirect,
+    /// and never an action the server does not implement (501).
+    #[must_use]
+    pub fn is_transient(&self) -> bool {
+        self.status != 501
+            // AWS transient and throttling responses, including timeout and gateway failures:
+            // <https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html>
+            // <https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-retries.html>
+            // <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html#http-408-issues>
+            && (matches!(self.status, 408 | 429 | 500 | 502 | 503 | 504)
+                // S3 error codes such as RequestTimeout, OperationAborted and InternalError,
+                // whatever the status:
+                // <https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html>
+                || matches!(
+                    self.code.as_deref(),
+                    Some(
+                        "RequestTimeout"
+                            | "RequestTimeoutException"
+                            | "Throttling"
+                            | "ThrottlingException"
+                            | "SlowDown"
+                            | "OperationAborted"
+                            | "InternalError"
+                            | "ServiceUnavailable"
+                    )
+                )
+                // #93: R2 also reports a disconnected client as an S3 error.
+                // <https://developers.cloudflare.com/r2/api/s3/api/>
+                // <https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-499/>
+                || self.code.as_deref() == Some("ClientDisconnect")
+                // #93: R2 can return Cloudflare's origin/gateway errors with no S3 XML.
+                // <https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/>
+                || matches!(self.status, 520..=524))
+    }
+}
+
 impl fmt::Display for ApiError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}", self.details)
@@ -119,33 +157,13 @@ impl Error {
     }
 
     /// Whether the request may be answered otherwise when it is sent again: no answer
-    /// came, a redirect, or a server busy or failing for a while (408, 429, 500, 502,
-    /// 503, 504, or a code S3 documents as temporary, such as `RequestTimeout` or
-    /// `OperationAborted`). A refusal, an answer that cannot be read, or an action the server
+    /// came, a redirect, or a server busy or failing for a while
+    /// ([`ApiError::is_transient`]). A refusal, an answer that cannot be read, or an action the server
     /// does not implement stays as it is.
     #[must_use]
     pub fn may_change(&self) -> bool {
         match self {
-            Self::Api(answer) => {
-                matches!(answer.status, 408 | 429 | 500 | 502 | 503 | 504)
-                    || (300..400).contains(&answer.status)
-                    // Codes S3 documents as temporary, whatever the status (the ones a
-                    // single PUT is sent again for).
-                    || matches!(
-                        answer.code.as_deref(),
-                        Some(
-                            "RequestTimeout"
-                                | "RequestTimeoutException"
-                                | "Throttling"
-                                | "ThrottlingException"
-                                | "SlowDown"
-                                | "OperationAborted"
-                                | "InternalError"
-                                | "ServiceUnavailable"
-                                | "ClientDisconnect"
-                        )
-                    )
-            }
+            Self::Api(answer) => (300..400).contains(&answer.status) || answer.is_transient(),
             Self::Http(_) | Self::Transport { .. } | Self::ResponseTimeout { .. } | Self::Io(_) => {
                 true
             }
@@ -246,6 +264,9 @@ mod tests {
             (400, Some("RequestTimeout"), true),
             (409, Some("OperationAborted"), true),
             (499, Some("ClientDisconnect"), true),
+            (522, None, true),
+            (524, None, true),
+            (501, Some("InternalError"), false),
             (400, Some("InvalidArgument"), false),
             (403, Some("AccessDenied"), false),
             (404, Some("NoSuchUpload"), false),

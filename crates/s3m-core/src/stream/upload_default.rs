@@ -140,34 +140,7 @@ fn is_retryable(error: &Error) -> bool {
         return false;
     }
     match error {
-        Error::Api(error) if error.status != 501 => {
-            // AWS transient and throttling responses, including timeout and gateway failures:
-            // <https://docs.aws.amazon.com/sdkref/latest/guide/feature-retry-behavior.html>
-            // <https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-retries.html>
-            // <https://docs.aws.amazon.com/elasticloadbalancing/latest/application/load-balancer-troubleshooting.html#http-408-issues>
-            // S3 error codes such as RequestTimeout, OperationAborted and InternalError:
-            // <https://docs.aws.amazon.com/AmazonS3/latest/API/ErrorResponses.html>
-            matches!(error.status, 408 | 429 | 500 | 502 | 503 | 504)
-                || matches!(
-                    error.code.as_deref(),
-                    Some(
-                        "RequestTimeout"
-                            | "RequestTimeoutException"
-                            | "Throttling"
-                            | "ThrottlingException"
-                            | "SlowDown"
-                            | "OperationAborted"
-                            | "InternalError"
-                    )
-                )
-                // #93: R2 also reports a disconnected client as an S3 error.
-                // <https://developers.cloudflare.com/r2/api/s3/api/>
-                // <https://developers.cloudflare.com/support/troubleshooting/http-status-codes/4xx-client-error/error-499/>
-                || error.code.as_deref() == Some("ClientDisconnect")
-                // #93: R2 can return Cloudflare's origin/gateway errors with no S3 XML.
-                // <https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/>
-                || matches!(error.status, 520..=524)
-        }
+        Error::Api(error) => error.is_transient(),
         Error::Http(error) => is_transient_send_error(error),
         Error::Transport { source, .. } => !has_permanent_tls_error(source.as_ref()),
         Error::ResponseTimeout { .. } => true,
