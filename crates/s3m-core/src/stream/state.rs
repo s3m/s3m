@@ -637,6 +637,20 @@ mod tests {
         assert_eq!(db.retire_upload().unwrap(), None);
         assert!(has_upload_id(db.db()).unwrap());
         assert_eq!(db.retired_uploads().unwrap(), ["uid"]);
+        assert!(!db.abort_pending().unwrap());
+
+        // Stopped after the id was on record as retired and before it left the
+        // state: it is to be aborted, never resumed.
+        db.save_upload_id("uid").unwrap();
+        assert!(db.abort_pending().unwrap());
+        assert_eq!(db.retire_upload().unwrap().as_deref(), Some("uid"));
+        assert!(!db.abort_pending().unwrap());
+        assert_eq!(db.retired_uploads().unwrap(), ["uid"]);
+        // Another id saved here is not.
+        db.save_upload_id("uid-2").unwrap();
+        assert!(!db.abort_pending().unwrap());
+        db.forget_upload().unwrap();
+
         db.forget_retired("uid").unwrap();
         assert!(!has_upload_id(db.db()).unwrap());
         assert_eq!(db.retired_uploads().unwrap(), Vec::<String>::new());

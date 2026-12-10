@@ -382,9 +382,25 @@ impl Db {
     /// # Errors
     /// Returns an error if the saved state cannot be read.
     pub fn abort_pending(&self) -> Result<bool> {
+        if self
+            .storage
+            .contains_key(format!("abort {}", self.key).as_bytes())?
+        {
+            return Ok(true);
+        }
+        // A retirement stopped half way ([`Db::retire_upload`]): the id saved here is
+        // on record as retired, and is to be aborted all the same.
+        let Some(upload_id) = self.upload_id()? else {
+            return Ok(false);
+        };
+        if !super::legacy::has_tree(&self.storage, DB_RETIRED) {
+            return Ok(false);
+        }
         Ok(self
             .storage
-            .contains_key(format!("abort {}", self.key).as_bytes())?)
+            .open_tree(DB_RETIRED)?
+            .get(upload_id.as_bytes())?
+            .is_some_and(|key| key == self.key.as_bytes()))
     }
 
     /// Forget the saved `ETag` only, keeping the multipart upload id and parts (and a
