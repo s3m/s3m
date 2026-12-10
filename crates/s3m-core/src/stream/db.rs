@@ -18,6 +18,9 @@ use std::{
 
 pub const DB_PARTS: &str = "parts";
 pub const DB_UPLOADED: &str = "uploaded parts";
+/// The upload id of each multipart upload this client completed, by the key it is
+/// saved under: a tree of its own, which releases before 0.27.0 do not read.
+pub const DB_COMPLETED: &str = "completed uploads";
 
 /// How long to wait for the state lock before reporting it as held: sled can keep
 /// the lock for a moment after a handle to the same state is dropped in this
@@ -358,6 +361,17 @@ impl Db {
         Ok(())
     }
 
+    /// Whether the multipart upload saved here may still be open on its server, beside
+    /// what is done or not: see `stream::legacy::may_be_open`. With a cached `ETag`, it
+    /// was replaced (an earlier release did not abort it) or its completion was
+    /// stopped half way: it is to be aborted, which costs nothing if it is not open.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be read.
+    pub fn may_be_open(&self) -> Result<bool> {
+        Ok(super::legacy::may_be_open(&self.storage, &self.key)?)
+    }
+
     /// Whether [`Db::mark_abort_pending`] recorded an upload that still has to be
     /// aborted.
     ///
@@ -394,6 +408,7 @@ impl Db {
     }
 
     fn remove_multipart_records(&self) -> Result<()> {
+        self.storage.open_tree(DB_COMPLETED)?.remove(&self.key)?;
         self.storage
             .remove(format!("checksum {}", self.key).as_bytes())?;
         self.storage
@@ -524,6 +539,21 @@ impl Db {
             }
         }
         Ok(algorithm)
+    }
+
+    /// Record that the server completed the multipart upload saved here, and the
+    /// `ETag` it gave: the upload is no longer open, whatever is left of its parts
+    /// (#117). Killed between the two, it is recorded as completed without an `ETag`,
+    /// never as open.
+    ///
+    /// # Errors
+    /// Returns an error if the saved state cannot be updated.
+    pub fn save_completion(&self, upload_id: &str, etag: &str) -> Result<()> {
+        self.storage
+            .open_tree(DB_COMPLETED)?
+            .insert(&self.key, upload_id)?;
+        self.save_etag(etag)?;
+        Ok(())
     }
 
     /// # Errors

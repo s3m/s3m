@@ -1008,7 +1008,8 @@ fn test_streams_clean_keeps_unfinished_states_byte_for_byte() {
         let (complete, db) = create_state(layout, home.path(), "complete-id", Some("upload-4"));
         db.db_parts().unwrap().clear().unwrap();
         db.db_uploaded().unwrap().clear().unwrap();
-        db.save_etag("\"etag-done\"").unwrap();
+        db.save_etag("\"0123456789abcdef0123456789abcdef-3\"")
+            .unwrap();
         db.flush().unwrap();
         drop(db);
         wait_for_state_lock(home.path(), &complete.id);

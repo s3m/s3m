@@ -84,6 +84,49 @@ pub(super) fn is_complete(db: &sled::Db, key: &str) -> sled::Result<bool> {
     Ok(db.contains_key(format!("etag {key}"))? && !db.contains_key(format!("abort {key}"))?)
 }
 
+/// Whether the multipart upload saved under `key` in `db` may still be open on its
+/// server: it has an upload id, and its abort is pending, or it is not recorded as
+/// completed. This release records a completion
+/// ([`DB_COMPLETED`](super::db::DB_COMPLETED)); for one recorded by an earlier
+/// release, only an `ETag` with no part left is, and only when it is an `ETag` of a
+/// multipart upload (`<digest>-<parts>`): a single PUT of those releases saved its
+/// own `ETag` beside the upload it replaced, without aborting it, at any point of
+/// that upload (#117).
+pub(crate) fn may_be_open(db: &sled::Db, key: &str) -> sled::Result<bool> {
+    let Some(upload_id) = db.get(key)? else {
+        return Ok(false);
+    };
+    if db.contains_key(format!("abort {key}"))? {
+        return Ok(true);
+    }
+    if db.open_tree(super::db::DB_COMPLETED)?.get(key)? == Some(upload_id) {
+        return Ok(false);
+    }
+    if !is_complete(db, key)? {
+        return Ok(true);
+    }
+    if !db.open_tree(super::db::DB_PARTS)?.is_empty()
+        || !db.open_tree(super::db::DB_UPLOADED)?.is_empty()
+    {
+        return Ok(true);
+    }
+    let etag = db.get(format!("etag {key}"))?;
+    Ok(etag.is_none_or(|etag| !is_multipart_etag(&etag)))
+}
+
+/// Whether `etag` is one a multipart completion gives: a digest, `-`, and the
+/// number of parts.
+fn is_multipart_etag(etag: &[u8]) -> bool {
+    let etag = std::str::from_utf8(etag)
+        .unwrap_or_default()
+        .trim()
+        .trim_start_matches("W/")
+        .trim_matches('"');
+    etag.rsplit_once('-').is_some_and(|(digest, parts)| {
+        !digest.is_empty() && !parts.is_empty() && parts.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
 pub(super) fn record_owner(key: &str) -> Option<&str> {
     ["etag ", "checksum ", "abort "]
         .iter()

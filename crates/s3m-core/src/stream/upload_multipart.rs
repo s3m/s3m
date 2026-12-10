@@ -274,9 +274,9 @@ async fn complete_upload(
 
     verify_completion_checksum(&rs, checksum.as_ref(), db)?;
 
-    // Save the returned ETag first: killed between the two steps, the upload is
+    // Record the completion first: killed between the two steps, the upload is
     // recorded as complete, not as an upload to resume that the server no longer has.
-    db.save_etag(&rs.e_tag)?;
+    db.save_completion(upload_id, &rs.e_tag)?;
 
     // cleanup uploads tree
     db.db_uploaded()?.clear()?;
@@ -1285,10 +1285,13 @@ mod tests {
             .match_body(Matcher::Regex(
                 "<ETag>\"p1\"</ETag><PartNumber>1</PartNumber>.*<ETag>\"p2\"</ETag><PartNumber>2</PartNumber>".into(),
             ))
-            .with_body("<CompleteMultipartUploadResult><Location>l</Location><Bucket>bucket</Bucket><Key>key</Key><ETag>\"done-2\"</ETag></CompleteMultipartUploadResult>")
+            // An ETag that is not of the `<digest>-<parts>` form: the completion
+            // is recorded as it is (#117).
+            .with_body("<CompleteMultipartUploadResult><Location>l</Location><Bucket>bucket</Bucket><Key>key</Key><ETag>\"done\"</ETag></CompleteMultipartUploadResult>")
             .expect(1)
             .create_async()
             .await;
+        assert!(db.may_be_open().unwrap());
 
         let result = upload_multipart(MultipartUploadRequest {
             s3: &s3,
@@ -1309,7 +1312,8 @@ mod tests {
 
         parts.assert_async().await;
         complete.assert_async().await;
-        assert_eq!(result.unwrap(), "ETag: \"done-2\"");
+        assert_eq!(result.unwrap(), "ETag: \"done\"");
+        assert!(!db.may_be_open().unwrap());
     }
 
     const SHA256_PART_1: &str = "xWX+A8qbYkLgHf3e/pu6PZiycOGc0C/YXOr3XislvxI=";

@@ -376,16 +376,12 @@ pub(super) fn read_record(db: &sled::Db, key: &str) -> Result<Option<String>> {
 }
 
 /// Whether the state keeps the only record of an upload that may still be open on its
-/// server: the upload id of an upload that is not done, or any upload id beside parts
-/// that were not completed. A completed upload leaves no part behind; a single PUT of
-/// a release before 0.27.0 saved its `ETag` beside an unfinished multipart upload
-/// without aborting it, so that `ETag` does not make it done (#117).
+/// server ([`legacy::may_be_open`]).
 fn has_upload_id(db: &sled::Db) -> Result<bool> {
-    let parts_left = !db.open_tree(DB_PARTS)?.is_empty() || !db.open_tree(DB_UPLOADED)?.is_empty();
     for key in db.iter().keys() {
         let key = key?;
         let key = std::str::from_utf8(&key)?;
-        if legacy::record_owner(key).is_none() && (parts_left || !legacy::is_complete(db, key)?) {
+        if legacy::record_owner(key).is_none() && legacy::may_be_open(db, key)? {
             return Ok(true);
         }
     }
@@ -610,10 +606,47 @@ mod tests {
         let dir = tempdir().unwrap();
         let (db, _) = fixture_db(false, "done", dir.path());
         db.save_upload_id("uid").unwrap();
+        // An ETag that a single PUT gives does not say this upload was completed (#117).
         db.save_etag("\"etag\"").unwrap();
+        assert!(has_upload_id(db.db()).unwrap());
+        db.save_etag("\"etag-2\"").unwrap();
         assert!(!has_upload_id(db.db()).unwrap());
         db.mark_abort_pending().unwrap();
         assert!(has_upload_id(db.db()).unwrap());
+    }
+
+    /// A completion this client recorded is not an open upload, whatever its `ETag`
+    /// and whatever is left of its parts; it is of that upload id alone, and a
+    /// pending abort still makes the upload one to abort (#117).
+    #[test]
+    fn a_recorded_completion_is_of_its_upload_alone() {
+        let dir = tempdir().unwrap();
+        let (db, _) = fixture_db(false, "completed", dir.path());
+        db.save_upload_id("uid").unwrap();
+        db.create_part(1, 0, 4, None).unwrap();
+        assert!(has_upload_id(db.db()).unwrap());
+        db.save_completion("uid", "\"plain\"").unwrap();
+        assert!(!has_upload_id(db.db()).unwrap());
+        assert!(!db.may_be_open().unwrap());
+        db.mark_abort_pending().unwrap();
+        assert!(has_upload_id(db.db()).unwrap());
+        db.forget_upload().unwrap();
+        assert!(!has_upload_id(db.db()).unwrap());
+
+        db.save_completion("uid", "\"plain\"").unwrap();
+        db.save_upload_id("uid-2").unwrap();
+        assert!(
+            has_upload_id(db.db()).unwrap(),
+            "a completion of another upload"
+        );
+        db.save_upload_id("uid").unwrap();
+        db.db_parts().unwrap().clear().unwrap();
+        db.save_etag("\"plain\"").unwrap();
+        assert!(!has_upload_id(db.db()).unwrap());
+        db.forget_upload().unwrap();
+        db.save_upload_id("uid").unwrap();
+        db.save_etag("\"plain\"").unwrap();
+        assert!(has_upload_id(db.db()).unwrap(), "forgotten with its upload");
     }
 
     mod legacy_tests;
@@ -959,20 +992,30 @@ mod tests {
     }
 
     /// A single PUT of a release before 0.27.0 saved its `ETag` beside the multipart
-    /// upload it replaced, with its parts, and did not abort it: `streams clean` keeps
-    /// that state, the only record of the upload (#117). The same state with no part
-    /// left is a completed upload, and is removed.
+    /// upload it replaced, with or without its parts, and did not abort it:
+    /// `streams clean` keeps that state, the only record of the upload (#117). A
+    /// completed upload has no part left and the `ETag` of a multipart upload, and is
+    /// removed.
     #[test]
     fn test_clean_keeps_an_upload_a_single_put_left_open() {
         for legacy in [true, false] {
-            for parts_left in [true, false] {
+            for (parts_left, etag, kept) in [
+                (true, "\"single\"", true),
+                (true, "\"d41d8cd98f00b204e9800998ecf8427e-2\"", true),
+                (false, "\"single\"", true),
+                (false, "\"d41d8cd98f00b204e9800998ecf8427e\"", true),
+                (false, "W/\"d41d8cd98f00b204e9800998ecf8427e-2\"", false),
+                (false, "\"-2\"", true),
+                (false, "\"d41d8-\"", true),
+                (false, "\"d41d8-2x\"", true),
+            ] {
                 let dir = tempdir().unwrap();
                 let (db, id) = fixture_db(legacy, "replaced", dir.path());
                 db.save_upload_id("upload-1").unwrap();
                 if parts_left {
                     db.create_part(2, 10, 10, None).unwrap();
                 }
-                db.save_etag("\"single\"").unwrap();
+                db.save_etag(etag).unwrap();
                 db.flush().unwrap();
                 drop(db);
                 wait_for_state_lock(&state_dir(dir.path(), &id));
@@ -983,8 +1026,8 @@ mod tests {
                 };
                 assert_eq!(entry.upload_id.as_deref(), Some("upload-1"));
                 let summary = clean_streams(dir.path()).unwrap();
-                if parts_left {
-                    assert_eq!(entry.status, StreamStatus::Broken, "legacy={legacy}");
+                if kept {
+                    assert_eq!(entry.status, StreamStatus::Broken, "{legacy} {etag}");
                     assert_eq!(summary.kept, std::slice::from_ref(&id));
                     assert!(state_dir(dir.path(), &id).exists());
                 } else {

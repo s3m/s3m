@@ -273,6 +273,13 @@ async fn handle_standard_file_upload(
 
     maybe_write_stream_metadata(s3, &request, &local_file, &db, &blake3_checksum, part_size)?;
 
+    // A multipart upload of this client's that may still be open beside a stored
+    // object (an earlier release did not abort the upload a single PUT replaced, or a
+    // completion stopped half way) is to be aborted, never forgotten (#117).
+    if db.is_own(s3) && db.cached_etag()?.is_some() && !db.abort_pending()? && db.may_be_open()? {
+        db.mark_abort_pending()?;
+    }
+
     if let Some(etag) = cached_upload_still_current(s3, &request.key, &db).await? {
         // The object is current, but the multipart upload it replaced may still be
         // open: retry its abort.
@@ -294,7 +301,8 @@ async fn handle_standard_file_upload(
             if db.abort_pending()? {
                 return Err(anyhow!(
                     "the multipart upload that an earlier upload of this file replaced could \
-                     not be aborted, so no new one was started; run the upload again"
+                     not be aborted, so no new one was started: abort it (the command is \
+                     above), then run the upload again"
                 ));
             }
         }
@@ -1046,6 +1054,53 @@ mod tests {
             let next = Db::new(&s3, "key", &checksum, mtime, dir.path()).unwrap();
             assert!(next.is_own(&s3));
         }
+    }
+
+    /// The client's own upload that an earlier release left open beside the object a
+    /// single PUT stored (its `ETag` is not a multipart one, and its parts are there) is
+    /// aborted, never forgotten (#117): here the object is current, so nothing is
+    /// uploaded and the abort is all that is sent.
+    #[tokio::test]
+    async fn its_own_upload_left_open_beside_a_stored_object_is_aborted() {
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, _) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        std::fs::remove_dir_all(&legacy).unwrap();
+        let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+        {
+            let db = Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap();
+            db.save_upload_id("upload-1").unwrap();
+            db.create_part(2, 5 * 1024 * 1024, 1, None).unwrap();
+            db.save_etag("\"0123456789abcdef0123456789abcdef\"")
+                .unwrap();
+        }
+        let head = server
+            .mock("HEAD", "/bucket/key")
+            .with_header("etag", "\"0123456789abcdef0123456789abcdef\"")
+            .expect(1)
+            .create_async()
+            .await;
+        let abort = server
+            .mock("DELETE", "/bucket/key")
+            .match_query(mockito::Matcher::UrlEncoded(
+                "uploadId".into(),
+                "upload-1".into(),
+            ))
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+        let mtime = local_file.mtime;
+        super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+            .await
+            .unwrap();
+        head.assert_async().await;
+        abort.assert_async().await;
+        let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+        assert_eq!(db.upload_id().unwrap(), None);
+        assert!(!db.abort_pending().unwrap());
     }
 
     /// A multipart upload whose abort is pending was replaced by another upload of
