@@ -120,7 +120,8 @@ impl Error {
 
     /// Whether the request may be answered otherwise when it is sent again: no answer
     /// came, a redirect, or a server busy or failing for a while (408, 429, 500, 502,
-    /// 503, 504). A refusal, an answer that cannot be read, or an action the server
+    /// 503, 504, or a code S3 documents as temporary, such as `RequestTimeout` or
+    /// `OperationAborted`). A refusal, an answer that cannot be read, or an action the server
     /// does not implement stays as it is.
     #[must_use]
     pub fn may_change(&self) -> bool {
@@ -128,6 +129,22 @@ impl Error {
             Self::Api(answer) => {
                 matches!(answer.status, 408 | 429 | 500 | 502 | 503 | 504)
                     || (300..400).contains(&answer.status)
+                    // Codes S3 documents as temporary, whatever the status (the ones a
+                    // single PUT is sent again for).
+                    || matches!(
+                        answer.code.as_deref(),
+                        Some(
+                            "RequestTimeout"
+                                | "RequestTimeoutException"
+                                | "Throttling"
+                                | "ThrottlingException"
+                                | "SlowDown"
+                                | "OperationAborted"
+                                | "InternalError"
+                                | "ServiceUnavailable"
+                                | "ClientDisconnect"
+                        )
+                    )
             }
             Self::Http(_) | Self::Transport { .. } | Self::ResponseTimeout { .. } | Self::Io(_) => {
                 true
@@ -207,6 +224,38 @@ pub type Result<T> = std::result::Result<T, Error>;
 )]
 mod tests {
     use super::*;
+
+    /// An answer that may change when the request is sent again, by status or by a code
+    /// S3 documents as temporary; a refusal, or an action not implemented, does not.
+    #[test]
+    fn an_answer_that_may_change_is_told_apart() {
+        let api = |status: u16, code: Option<&str>| {
+            Error::Api(ApiError {
+                status,
+                code: code.map(str::to_string),
+                message: None,
+                details: String::new(),
+            })
+        };
+        for (status, code, changes) in [
+            (503, Some("SlowDown"), true),
+            (500, None, true),
+            (429, None, true),
+            (408, None, true),
+            (301, Some("PermanentRedirect"), true),
+            (400, Some("RequestTimeout"), true),
+            (409, Some("OperationAborted"), true),
+            (499, Some("ClientDisconnect"), true),
+            (400, Some("InvalidArgument"), false),
+            (403, Some("AccessDenied"), false),
+            (404, Some("NoSuchUpload"), false),
+            (409, Some("BucketAlreadyExists"), false),
+            (501, Some("NotImplemented"), false),
+        ] {
+            assert_eq!(api(status, code).may_change(), changes, "{status} {code:?}");
+        }
+        assert!(!Error::Other("unreadable".into()).may_change());
+    }
 
     #[test]
     fn test_api_error_display_and_accessors() {
