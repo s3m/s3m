@@ -511,7 +511,14 @@ async fn abort_retired_uploads(s3: &S3, host: &str, key: &str, db: &Db) -> Resul
     for upload_id in db.retired_uploads()? {
         let abort = actions::AbortMultipartUpload::new(key, &upload_id);
         match abort.request_if_open(s3).await {
-            Ok(()) => db.forget_retired(&upload_id)?,
+            Ok(()) => {
+                // A retirement stopped half way left its id in the state too: it goes
+                // first, so that it is never resumed.
+                if db.upload_id()?.as_deref() == Some(upload_id.as_str()) {
+                    db.forget_multipart_upload()?;
+                }
+                db.forget_retired(&upload_id)?;
+            }
             Err(error) => {
                 let command = abort.command(host, s3.bucket().unwrap_or_default());
                 eprintln!(
@@ -1394,6 +1401,61 @@ mod tests {
                 assert!(!db.abort_pending().unwrap());
             }
         }
+    }
+
+    /// A retirement stopped half way leaves the retired id in the state as well: once
+    /// the next run aborts it, it goes from both, and is never resumed; the file goes in
+    /// a new upload (#117).
+    #[tokio::test]
+    async fn an_upload_aborted_after_a_retirement_stopped_half_way_is_not_resumed() {
+        use mockito::Matcher;
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, _) =
+            unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+        std::fs::remove_dir_all(&legacy).unwrap();
+        let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+        let mtime = local_file.mtime;
+        {
+            let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+            db.save_upload_id("upload-1").unwrap();
+            db.create_part(1, 0, 5 * 1024 * 1024, None).unwrap();
+            db.retire_upload().unwrap();
+            // Stopped before the id left the state.
+            db.save_upload_id("upload-1").unwrap();
+        }
+        let old = Matcher::UrlEncoded("uploadId".into(), "upload-1".into());
+        let abort = server
+            .mock("DELETE", "/bucket/key")
+            .match_query(old.clone())
+            .with_status(204)
+            .expect(1)
+            .create_async()
+            .await;
+        let resumed = server
+            .mock("PUT", "/bucket/key")
+            .match_query(old.clone())
+            .expect(0)
+            .create_async()
+            .await;
+        let completed = server
+            .mock("POST", "/bucket/key")
+            .match_query(old)
+            .expect(0)
+            .create_async()
+            .await;
+        let expected = serve_new_upload(&mut server).await;
+        let report =
+            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+                .await
+                .unwrap();
+        assert!(report.contains("new-2"), "{report}");
+        for mock in [abort, resumed, completed].into_iter().chain(expected) {
+            mock.assert_async().await;
+        }
+        let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
+        assert_eq!(db.retired_uploads().unwrap(), Vec::<String>::new());
     }
 
     /// Where the metadata of a pre-v2 state names this client, the file is recorded
