@@ -364,8 +364,12 @@ mod concurrency_tests;
 fn validate_resume_entry(entry: &StreamEntry, id: &str) -> Result<StreamMetadata> {
     if matches!(entry.status, StreamStatus::Broken | StreamStatus::Complete) {
         return Err(anyhow!(
-            "Stream state {id} is not resumable (status: {})",
-            entry.status.as_str()
+            "Stream state {id} is not resumable (status: {}){}",
+            entry.status.as_str(),
+            entry
+                .error
+                .as_ref()
+                .map_or_else(String::new, |reason| format!(": {reason}"))
         ));
     }
 
@@ -547,6 +551,34 @@ mod tests {
         let dir = tempdir().unwrap();
         let err = find_entry(dir.path(), "missing").unwrap_err().to_string();
         assert!(err.contains("Unknown stream state id: missing"));
+    }
+
+    /// A state that is not resumable says why: an upload to abort is never resumed, and
+    /// the command that aborts it is given (#120).
+    #[test]
+    fn a_state_that_is_not_resumable_says_why() {
+        let dir = tempdir().unwrap();
+        let reason =
+            "replaced upload to abort, never to resume: `s3m rm s3/bucket/key --abort uid`";
+        let entry = StreamEntry {
+            id: "stream-1".to_string(),
+            state_dir: dir.path().join("stream-1"),
+            metadata: None,
+            status: StreamStatus::Broken,
+            upload_id: Some("uid".to_string()),
+            etag: None,
+            parts_total: 1,
+            parts_pending: 1,
+            parts_uploaded: 0,
+            bytes_uploaded: 0,
+            updated_at: Some(2),
+            error: Some(reason.to_string()),
+        };
+        let error = validate_resume_entry(&entry, "stream-1")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("not resumable (status: broken)"), "{error}");
+        assert!(error.contains(reason), "{error}");
     }
 
     #[test]

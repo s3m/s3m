@@ -94,6 +94,8 @@ struct DbSnapshot {
     etag: Option<String>,
     /// A multipart upload replaced by a single PUT is still open on the server.
     abort_pending: bool,
+    /// Uploads retired from the state of the key, still to be aborted.
+    retired: Vec<String>,
     parts_pending: usize,
     parts_uploaded: usize,
     bytes_uploaded: u64,
@@ -267,7 +269,11 @@ fn load_entry(
             let parts_total = snapshot.parts_pending + snapshot.parts_uploaded;
             // An upload whose abort is still pending is not done: `streams clean`
             // must keep the only record of it.
-            let status = if snapshot.etag.is_some() && !snapshot.abort_pending {
+            let to_abort = to_abort(&snapshot, metadata.as_ref());
+            let status = if !to_abort.is_empty() {
+                // Never resumed: it is shown as what it is, with what aborts it (#120).
+                StreamStatus::Broken
+            } else if snapshot.etag.is_some() && !snapshot.abort_pending {
                 StreamStatus::Complete
             } else if snapshot.upload_id.is_none() || metadata.is_none() {
                 StreamStatus::Broken
@@ -293,7 +299,13 @@ fn load_entry(
                 parts_uploaded: snapshot.parts_uploaded,
                 bytes_uploaded: snapshot.bytes_uploaded,
                 updated_at,
-                error: metadata_error,
+                error: [
+                    metadata_error,
+                    (!to_abort.is_empty()).then(|| to_abort.join("; ")),
+                ]
+                .into_iter()
+                .flatten()
+                .reduce(|first, second| format!("{first}; {second}")),
             }
         }
         Err(error) => {
@@ -315,6 +327,45 @@ fn load_entry(
             }
         }
     }
+}
+
+/// What is to be aborted in a state, and never resumed: the upload saved there when
+/// its abort is pending, and those retired from it; each with the command that aborts
+/// it, where the metadata tells the destination.
+fn to_abort(snapshot: &DbSnapshot, metadata: Option<&StreamMetadata>) -> Vec<String> {
+    let saved = snapshot
+        .upload_id
+        .iter()
+        .filter(|_| snapshot.abort_pending)
+        .map(|id| {
+            let why = if snapshot.retired.contains(id) {
+                "retired"
+            } else {
+                "replaced"
+            };
+            (id, why)
+        });
+    let retired = snapshot
+        .retired
+        .iter()
+        .filter(|id| !snapshot.abort_pending || snapshot.upload_id.as_ref() != Some(*id))
+        .map(|id| (id, "retired"));
+    saved
+        .chain(retired)
+        .map(|(id, why)| {
+            let how = metadata.map_or_else(
+                || format!("upload {id}"),
+                |metadata| {
+                    format!(
+                        "`{}`",
+                        crate::s3::actions::AbortMultipartUpload::new(&metadata.key, id)
+                            .command(&metadata.host, &metadata.bucket)
+                    )
+                },
+            );
+            format!("{why} upload to abort, never to resume: {how}")
+        })
+        .collect()
 }
 
 fn determine_status(updated_at: Option<u64>, timestamp_trust: TimestampTrust) -> StreamStatus {
@@ -345,6 +396,17 @@ fn inspect_db(db: &sled::Db, key: Option<String>) -> Result<DbSnapshot> {
     let upload_id = read_record(db, &db_key)?;
     let etag = read_record(db, &format!("etag {db_key}"))?;
 
+    // Retired from the state of the key (one whose retirement stopped half way is
+    // still saved there too): to be aborted, never resumed (#117).
+    let mut retired = Vec::new();
+    if let Some(tree) = legacy::existing_tree(db, crate::stream::db::DB_RETIRED)? {
+        for entry in &tree {
+            let (id, key) = entry?;
+            if key == db_key.as_bytes() {
+                retired.push(String::from_utf8(id.to_vec())?);
+            }
+        }
+    }
     let abort_pending = db.contains_key(format!("abort {db_key}").as_bytes())?;
 
     // Looked at without making them: a listing does not write a state (#121).
@@ -355,6 +417,7 @@ fn inspect_db(db: &sled::Db, key: Option<String>) -> Result<DbSnapshot> {
         upload_id,
         etag,
         abort_pending,
+        retired,
         parts_pending: pending_tree.as_ref().map_or(0, sled::Tree::len),
         parts_uploaded: uploaded_tree.as_ref().map_or(0, sled::Tree::len),
         bytes_uploaded: 0,
@@ -704,6 +767,81 @@ mod tests {
                 .iter()
                 .any(|name| name == crate::stream::db::DB_COMPLETED.as_bytes())
         );
+    }
+
+    /// An upload to abort is listed as broken, with what aborts it, never as one to
+    /// resume, and the state is kept: one replaced by a single PUT (its abort pending)
+    /// and one retired; a retirement stopped half way counts as both only once
+    /// (#120).
+    #[test]
+    fn an_upload_to_abort_is_listed_with_what_aborts_it() {
+        for case in ["replaced", "retired", "half-retired"] {
+            let dir = tempdir().unwrap();
+            let (db, id) = fixture_db(false, case, dir.path());
+            write_metadata(
+                dir.path(),
+                &StreamMetadata {
+                    version: 1,
+                    id: id.clone(),
+                    host: "s3".into(),
+                    bucket: "bucket".into(),
+                    key: "key".into(),
+                    source_path: dir.path().join("source"),
+                    checksum: case.into(),
+                    file_size: 11,
+                    file_mtime: 1,
+                    part_size: 5,
+                    db_key: db.state_key().to_string(),
+                    created_at: now_secs(),
+                    updated_at: Some(now_secs()),
+                    pipe: false,
+                    compress: false,
+                    encrypt: false,
+                    mode: StreamMode::FileMultipart,
+                },
+            )
+            .unwrap();
+            db.save_upload_id("uid").unwrap();
+            db.create_part(1, 0, 5, None).unwrap();
+            match case {
+                "replaced" => {
+                    db.save_etag("\"stored\"").unwrap();
+                    db.mark_abort_pending().unwrap();
+                }
+                "retired" => {
+                    db.retire_upload().unwrap();
+                    db.save_etag("\"stored\"").unwrap();
+                }
+                _ => {
+                    db.retire_upload().unwrap();
+                    db.save_upload_id("uid").unwrap();
+                }
+            }
+            let path = db.path().to_owned();
+            drop(db);
+            wait_for_state_lock(&path);
+            let entries = scan_streams(dir.path()).unwrap();
+            let [entry] = entries.as_slice() else {
+                panic!("{case}: {entries:?}");
+            };
+            assert_eq!(entry.status, StreamStatus::Broken, "{case}");
+            let reason = entry.error.as_deref().unwrap_or_default();
+            let why = if case == "replaced" {
+                "replaced"
+            } else {
+                "retired"
+            };
+            assert!(
+                reason.contains(&format!(
+                    "{why} upload to abort, never to resume: `s3m rm s3/bucket/key --abort uid`"
+                )),
+                "{case}: {reason}"
+            );
+            assert_eq!(reason.matches("--abort uid").count(), 1, "{case}: {reason}");
+            wait_for_state_lock(&path);
+            let summary = clean_streams(dir.path()).unwrap();
+            assert_eq!(summary.kept, vec![id], "{case}");
+        }
     }
 
     /// Listing the states writes nothing to them: a state with the default tree
