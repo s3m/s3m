@@ -229,11 +229,14 @@ before the PUT is sent (`Db::mark_replaced`), taking it back when the server
 refuses or redirects the PUT or the request surely never left (`Db::clear_abort_pending`,
 `s3::Error::nothing_sent`); in a `Db` of another route it records nothing, its
 `ETag` included. The uploads of one `Db` (and of its clones), `upload` and
-`upload_multipart`, go one after the other. An `ETag` saved in a state of a
-release before 0.25.0 is also recorded as this release's receipt (in the tree
-`stream::db::DB_RECEIPTS`), and `Db::new` takes such a state up again, for the
-client its metadata names, while its `ETag` is that receipt or it keeps a retired
-upload. An upload the server will not abort can be retired from a `Db`
+`upload_multipart`, go one after the other. Every `ETag` this release saves is
+also recorded as its receipt (in the tree `stream::db::DB_RECEIPTS`). In a state
+of a release before 0.25.0, only such an `ETag` is taken, and `Db::new` takes the
+state up again, for the client its metadata names, while its `ETag` is that
+receipt or it keeps a retired upload. In a v2 state, an `ETag` that is not a
+receipt and is the one the pre-v2 state of the file has for the key was copied
+there by 0.25.0 or 0.26.0: `Db::new` forgets it, and the file is uploaded again
+once. An upload the server will not abort can be retired from a `Db`
 (`Db::retire_upload`, in the tree `stream::db::DB_RETIRED`): it is never resumed,
 the state is not cleaned, and `Db::retired_uploads` and `Db::forget_retired` are
 for the caller that aborts it later. `s3::ApiError::is_transient` is the

@@ -125,6 +125,35 @@ fn lock_for_open(path: &Path) -> io::Result<Option<File>> {
     Err(io::Error::new(io::ErrorKind::WouldBlock, CLEANING))
 }
 
+/// 0.25.0 and 0.26.0 copied the `ETag` of a pre-v2 state into the v2 state of the
+/// file, which this release cannot tell from one of its own upload: an `ETag` that
+/// 0.24.0 saved for bytes other than the ones the state names (the file changed as it
+/// was read) would skip the file for good (#118). A v2 `ETag` that is not this
+/// release's receipt, and is the one the pre-v2 state of the file has for the key, is
+/// such a copy: it is forgotten, and the file is uploaded again, once.
+fn forget_imported_etag(
+    storage: &sled::Db,
+    state_key: &str,
+    old_dir: &Path,
+    old_key: &str,
+) -> Result<()> {
+    let record = format!("etag {state_key}");
+    let Some(etag) = storage.get(&record)? else {
+        return Ok(());
+    };
+    if legacy::receipt_is(storage, state_key, &etag)? {
+        return Ok(());
+    }
+    let Some(legacy) = legacy::open_for_key(old_dir, old_key)? else {
+        return Ok(());
+    };
+    if legacy.get(format!("etag {old_key}"))? == Some(etag) {
+        storage.remove(&record)?;
+        storage.flush()?;
+    }
+    Ok(())
+}
+
 fn open_database(path: &Path) -> sled::Result<sled::Db> {
     sled::Config::new()
         .path(path)
@@ -160,8 +189,17 @@ impl Db {
         // The client's own state, unless it holds nothing: one left by an upload that
         // stopped before it saved anything does not hide an upload saved in another
         // state of the file, which is looked for again (#123).
+        let old_dir = Self::state_dir(path, checksum);
+        let host: String = s3.hash().chars().take(8).collect();
+        let old_key = format!("{host} {key} {mtime}");
         if let Some(storage) = open_existing_state(&state_dir)?
-            && !legacy::holds_nothing(&storage)?
+            && {
+                // A client without a bucket never had a pre-v2 state of its own.
+                if s3.bucket().is_some() {
+                    forget_imported_etag(&storage, &state_key, &old_dir, &old_key)?;
+                }
+                !legacy::holds_nothing(&storage)?
+            }
         {
             return Ok(Self {
                 storage,
@@ -176,6 +214,7 @@ impl Db {
         {
             let previous_dir = Self::destination_dir(path, checksum, &previous_key);
             if let Some(storage) = open_existing_state(&previous_dir)? {
+                forget_imported_etag(&storage, &previous_key, &old_dir, &old_key)?;
                 return Ok(Self {
                     storage,
                     key: previous_key,
@@ -185,9 +224,6 @@ impl Db {
             }
         }
 
-        let old_dir = Self::state_dir(path, checksum);
-        let host: String = s3.hash().chars().take(8).collect();
-        let old_key = format!("{host} {key} {mtime}");
         // A client without a bucket never had a pre-v2 state of its own that
         // the key can tell from another's (see `legacy::may_have_started`):
         // it does not look.
@@ -612,12 +648,18 @@ impl Db {
             })
             .map_err(|error| anyhow::anyhow!("could not record the completion: {error:?}"))?;
         // After the `ETag`: a receipt counts only where it is the `ETag` on record.
-        if self.pre_v2() {
-            self.storage
-                .open_tree(DB_RECEIPTS)?
-                .insert(self.key.as_bytes(), etag.as_bytes())?;
-        }
+        self.save_receipt(etag)?;
         self.flush()?;
+        Ok(())
+    }
+
+    /// Record `etag` as this release's receipt: in a pre-v2 state, only such an `ETag`
+    /// is taken (#115); in a v2 state, it tells it from one that 0.25.0 or 0.26.0
+    /// copied from a pre-v2 state (#118).
+    fn save_receipt(&self, etag: &str) -> Result<()> {
+        self.storage
+            .open_tree(DB_RECEIPTS)?
+            .insert(self.key.as_bytes(), etag.as_bytes())?;
         Ok(())
     }
 
@@ -722,11 +764,7 @@ impl Db {
         let previous = self
             .storage
             .insert(format!("etag {}", self.key).as_bytes(), etag)?;
-        if self.pre_v2() {
-            self.storage
-                .open_tree(DB_RECEIPTS)?
-                .insert(self.key.as_bytes(), etag)?;
-        }
+        self.save_receipt(etag)?;
         self.storage.flush()?;
         state::touch_metadata(&self.state_dir)?;
         Ok(previous)
@@ -1173,8 +1211,8 @@ mod tests {
         assert_eq!(db.flush()?, 0);
         assert_eq!(db.check()?, Some("ETag: etag".to_string()));
         assert_eq!(db.cached_etag()?.as_deref(), Some("etag"));
-        // A receipt is of a state of a release before 0.25.0 alone.
-        assert!(!legacy::has_tree(db.db(), DB_RECEIPTS));
+        // This release's receipt, in a v2 state too (#118).
+        assert!(legacy::receipt_is(db.db(), db.state_key(), b"etag")?);
         assert_eq!(db.upload_id()?, Some("uid".to_string()));
         assert_eq!(db.db().len(), 2);
         assert_eq!(db.db_parts()?.len(), 0);

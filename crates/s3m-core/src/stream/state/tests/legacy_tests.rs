@@ -537,3 +537,51 @@ fn a_shared_directory_lists_every_upload_that_may_be_open() {
     assert!(reason.contains("uid-1"), "{reason}");
     assert_eq!(clean_streams(f.home.path()).unwrap().kept, [f.hash]);
 }
+
+/// An `ETag` that 0.25.0 or 0.26.0 copied from the pre-v2 state of the file into its
+/// v2 state is forgotten when the v2 state is opened, and the file is uploaded again;
+/// one this release saved there (its receipt) is kept, even when it is the same, and
+/// so is one that is not the pre-v2 state's (#118).
+#[test]
+fn an_etag_copied_from_a_pre_v2_state_is_forgotten() {
+    const COPIED: &str = "\"9b2cf535f27731c974343645a3985328-2\"";
+    for (etag, receipt, kept) in [
+        (COPIED, false, false),
+        (COPIED, true, true),
+        ("\"other\"", false, true),
+    ] {
+        let f = Fixture::new();
+        f.multipart("key", 2, false, true);
+        wait_for_state_lock(&f.dir());
+        let own = Db::own(&f.s3, "key", &f.hash, 2, f.home.path()).unwrap();
+        if receipt {
+            own.save_etag(etag).unwrap();
+        } else {
+            // What 0.26.0 wrote: the `ETag` alone.
+            own.db()
+                .insert(format!("etag {}", own.state_key()), etag)
+                .unwrap();
+            own.flush().unwrap();
+        }
+        let own_dir = own.path().to_owned();
+        drop(own);
+        wait_for_state_lock(&own_dir);
+        let db = f.put("key", 2).unwrap();
+        assert_eq!(db.path(), own_dir, "{etag} {receipt}");
+        assert_eq!(
+            db.cached_etag().unwrap().as_deref(),
+            kept.then_some(etag),
+            "{etag} {receipt}"
+        );
+        if !kept {
+            // Uploaded again, with the same bytes: the `ETag` is the same, and now
+            // this release's own.
+            db.save_etag(etag).unwrap();
+            let path = db.path().to_owned();
+            drop(db);
+            wait_for_state_lock(&path);
+            let again = f.put("key", 2).unwrap();
+            assert_eq!(again.cached_etag().unwrap().as_deref(), Some(etag));
+        }
+    }
+}
