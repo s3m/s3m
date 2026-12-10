@@ -852,6 +852,11 @@ fn a_forgotten_etag_takes_its_completed_upload_with_it() {
         .insert(format!("checksum {}", own.state_key()), "")
         .unwrap();
     own.db()
+        .open_tree(crate::stream::db::DB_COMPLETED)
+        .unwrap()
+        .insert(own.state_key().as_bytes(), "uid-done")
+        .unwrap();
+    own.db()
         .insert(format!("etag {}", own.state_key()), COPIED)
         .unwrap();
     own.flush().unwrap();
@@ -867,6 +872,14 @@ fn a_forgotten_etag_takes_its_completed_upload_with_it() {
         !db.db()
             .contains_key(format!("checksum {}", db.state_key()))
             .unwrap()
+    );
+    assert_eq!(
+        db.db()
+            .open_tree(crate::stream::db::DB_COMPLETED)
+            .unwrap()
+            .get(db.state_key().as_bytes())
+            .unwrap(),
+        None
     );
 }
 
