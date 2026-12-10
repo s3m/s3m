@@ -1003,9 +1003,11 @@ fn test_streams_clean_keeps_unfinished_states_byte_for_byte() {
             wait_for_state_lock(home.path(), &metadata.id);
             kept.push(metadata.id);
         }
-        // A finished upload (etag recorded) is removable.
-        // Reuse the creating handle: reopening races sled's file lock release.
+        // A finished upload (etag recorded, no part left: completion leaves none) is
+        // removable. Reuse the creating handle: reopening races sled's file lock release.
         let (complete, db) = create_state(layout, home.path(), "complete-id", Some("upload-4"));
+        db.db_parts().unwrap().clear().unwrap();
+        db.db_uploaded().unwrap().clear().unwrap();
         db.save_etag("\"etag-done\"").unwrap();
         db.flush().unwrap();
         drop(db);

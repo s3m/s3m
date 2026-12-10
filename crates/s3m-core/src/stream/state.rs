@@ -375,11 +375,17 @@ pub(super) fn read_record(db: &sled::Db, key: &str) -> Result<Option<String>> {
         .transpose()?)
 }
 
+/// Whether the state keeps the only record of an upload that may still be open on its
+/// server: the upload id of an upload that is not done, or any upload id beside parts
+/// that were not completed. A completed upload leaves no part behind; a single PUT of
+/// a release before 0.27.0 saved its `ETag` beside an unfinished multipart upload
+/// without aborting it, so that `ETag` does not make it done (#117).
 fn has_upload_id(db: &sled::Db) -> Result<bool> {
+    let parts_left = !db.open_tree(DB_PARTS)?.is_empty() || !db.open_tree(DB_UPLOADED)?.is_empty();
     for key in db.iter().keys() {
         let key = key?;
         let key = std::str::from_utf8(&key)?;
-        if legacy::record_owner(key).is_none() && !legacy::is_complete(db, key)? {
+        if legacy::record_owner(key).is_none() && (parts_left || !legacy::is_complete(db, key)?) {
             return Ok(true);
         }
     }
@@ -949,6 +955,43 @@ mod tests {
             assert_eq!(summary.kept, std::slice::from_ref(&id));
             assert!(state_dir(dir.path(), &id).exists());
             assert!(!state_dir(dir.path(), "broken").exists());
+        }
+    }
+
+    /// A single PUT of a release before 0.27.0 saved its `ETag` beside the multipart
+    /// upload it replaced, with its parts, and did not abort it: `streams clean` keeps
+    /// that state, the only record of the upload (#117). The same state with no part
+    /// left is a completed upload, and is removed.
+    #[test]
+    fn test_clean_keeps_an_upload_a_single_put_left_open() {
+        for legacy in [true, false] {
+            for parts_left in [true, false] {
+                let dir = tempdir().unwrap();
+                let (db, id) = fixture_db(legacy, "replaced", dir.path());
+                db.save_upload_id("upload-1").unwrap();
+                if parts_left {
+                    db.create_part(2, 10, 10, None).unwrap();
+                }
+                db.save_etag("\"single\"").unwrap();
+                db.flush().unwrap();
+                drop(db);
+                wait_for_state_lock(&state_dir(dir.path(), &id));
+
+                let streams = scan_streams(dir.path()).unwrap();
+                let [entry] = streams.as_slice() else {
+                    panic!("{streams:?}")
+                };
+                assert_eq!(entry.upload_id.as_deref(), Some("upload-1"));
+                let summary = clean_streams(dir.path()).unwrap();
+                if parts_left {
+                    assert_eq!(entry.status, StreamStatus::Broken, "legacy={legacy}");
+                    assert_eq!(summary.kept, std::slice::from_ref(&id));
+                    assert!(state_dir(dir.path(), &id).exists());
+                } else {
+                    assert_eq!(summary.removed, std::slice::from_ref(&id));
+                    assert!(!state_dir(dir.path(), &id).exists());
+                }
+            }
         }
     }
 
