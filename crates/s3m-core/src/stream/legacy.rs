@@ -206,6 +206,16 @@ pub(crate) fn route_is_of(db: &sled::Db, key: &str, s3: &crate::s3::S3) -> sled:
     }))
 }
 
+/// Whether the pre-v2 state of `key` may be of the route of `s3`: no route is on record
+/// for it, or this one is.
+pub(crate) fn route_allows(db: &sled::Db, key: &str, s3: &crate::s3::S3) -> sled::Result<bool> {
+    let on_record = existing_tree(db, super::db::DB_ROUTES)?
+        .map(|routes| routes.get(key))
+        .transpose()?
+        .flatten();
+    Ok(on_record.is_none() || route_is_of(db, key, s3)?)
+}
+
 /// Whether the tree `name` of `db` has anything, looked at without making it.
 pub(crate) fn tree_has_any(db: &sled::Db, name: &str) -> sled::Result<bool> {
     Ok(existing_tree(db, name)?.is_some_and(|tree| !tree.is_empty()))

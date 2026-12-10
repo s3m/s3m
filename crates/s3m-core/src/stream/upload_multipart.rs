@@ -938,13 +938,16 @@ pub(crate) fn started_here(s3: &S3, db: &Db) -> bool {
     if host.starts_with("v2-") {
         s3.matches_upload_host(host)
     } else {
-        // The hash cannot tell an endpoint from the start of a bucket.
+        // The hash cannot tell an endpoint from the start of a bucket, and the metadata
+        // names whichever client wrote it last: the route this release took the state
+        // up for, once on record, decides (#127).
         s3.hash().get(..8) == Some(host)
             && crate::stream::legacy::started_by(
                 crate::stream::state::load_metadata(db.path()).ok().as_ref(),
                 db.state_key(),
                 s3,
             )
+            && crate::stream::legacy::route_allows(db.db(), db.state_key(), s3).unwrap_or(false)
     }
 }
 

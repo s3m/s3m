@@ -640,6 +640,8 @@ fn a_pre_v2_state_is_taken_up_again_only_for_the_route_it_was_taken_up_for() {
                 ours,
                 "retired {retired}"
             );
+            // Nothing of it is this client's to abort, retire or forget.
+            assert_eq!(again.is_own(&f.s3), ours, "retired {retired}");
         }
         let path = again.path().to_owned();
         drop(again);
@@ -774,4 +776,22 @@ fn a_busy_pre_v2_state_does_not_stop_the_v2_state() {
     assert_eq!(db.path(), own_dir);
     assert_eq!(db.cached_etag().unwrap(), None);
     drop(busy);
+}
+
+/// A pre-v2 state taken up for an upload 0.24.0 left open beside the stored file
+/// (#119) is recorded as taken up for this route (#127).
+#[test]
+fn a_state_taken_up_for_an_upload_left_open_records_its_route() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    let key = f.key("key", 2);
+    {
+        let storage = open_state(&f.dir()).unwrap();
+        storage.insert(format!("etag {key}"), "\"single\"").unwrap();
+        storage.flush().unwrap();
+    }
+    wait_for_state_lock(&f.dir());
+    let db = f.put("key", 2).unwrap();
+    assert_eq!(db.path(), f.dir());
+    assert!(db.recorded_for(&f.s3).unwrap());
 }
