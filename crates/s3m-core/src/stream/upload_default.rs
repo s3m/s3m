@@ -82,9 +82,10 @@ async fn put_and_record(
     let (response, checksum) = loop {
         let source = source_before_attempt(request).await?;
         let answer = put_object(request, progress.as_ref()).await;
-        // Only a refusal (4xx), or a request that surely never left, stored nothing.
+        // Only a redirect or a refusal (3xx, 4xx), or a request that surely never
+        // left, stored nothing.
         if !matches!(&answer, Err(error) if error.nothing_sent()
-            || error.status().is_some_and(|status| (400..500).contains(&status)))
+            || error.status().is_some_and(|status| (300..500).contains(&status)))
         {
             *maybe_stored = true;
         }

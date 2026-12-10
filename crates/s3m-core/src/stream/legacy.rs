@@ -130,6 +130,33 @@ pub(crate) fn existing_tree(db: &sled::Db, name: &str) -> sled::Result<Option<sl
     }
 }
 
+/// Whether the `ETag` saved for `key` in `db` is a receipt this release wrote there
+/// ([`DB_RECEIPTS`](super::db::DB_RECEIPTS)): what a release before 0.25.0 saved is
+/// not, nor anything after it.
+pub(crate) fn receipt_is_its_own(db: &sled::Db, key: &str) -> sled::Result<bool> {
+    let Some(receipts) = existing_tree(db, super::db::DB_RECEIPTS)? else {
+        return Ok(false);
+    };
+    let Some(etag) = db.get(format!("etag {key}"))? else {
+        return Ok(false);
+    };
+    Ok(receipts.get(key)? == Some(etag) && !db.contains_key(format!("abort {key}"))?)
+}
+
+/// Whether `db` keeps an upload retired from the state of `key`
+/// ([`DB_RETIRED`](super::db::DB_RETIRED)).
+pub(crate) fn has_retired(db: &sled::Db, key: &str) -> sled::Result<bool> {
+    let Some(retired) = existing_tree(db, super::db::DB_RETIRED)? else {
+        return Ok(false);
+    };
+    for entry in &retired {
+        if entry?.1 == key.as_bytes() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether the tree `name` of `db` has anything, looked at without making it.
 pub(crate) fn tree_has_any(db: &sled::Db, name: &str) -> sled::Result<bool> {
     Ok(existing_tree(db, name)?.is_some_and(|tree| !tree.is_empty()))

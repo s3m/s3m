@@ -69,6 +69,8 @@ pub async fn upload_multipart(request: MultipartUploadRequest<'_>) -> Result<Str
             request.key
         ));
     }
+    // One upload of a state at a time, a single PUT included (#115).
+    let _replacing = request.sdb.replacing().await;
     let source = check_source_size(&request).await?;
 
     log::debug!(

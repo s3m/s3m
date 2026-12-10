@@ -946,3 +946,40 @@ async fn a_refused_put_never_takes_back_the_mark_of_another() -> Result<()> {
     ensure!(fixture.db.abort_pending()?, "the mark was taken back");
     Ok(())
 }
+
+/// What a single PUT does with the mark of the upload it replaces, by the answer it
+/// gets: a redirect or a refusal stored nothing, and takes back the mark it set; a
+/// server failure may have stored the object, and keeps it; and a mark set before by
+/// another PUT is never taken back (#115).
+#[tokio::test]
+async fn the_mark_of_a_replaced_upload_by_the_answer() -> Result<()> {
+    for (status, marked_before, kept) in [
+        (403, false, false),
+        (301, false, false),
+        (500, false, true),
+        (403, true, true),
+    ] {
+        let mut server = mockito::Server::new_async().await;
+        let _put = server
+            .mock("PUT", "/bucket/key")
+            .with_status(status)
+            .with_header("location", "http://127.0.0.1:9/elsewhere")
+            .with_body("<Error><Code>Code</Code><Message>no</Message></Error>")
+            .create_async()
+            .await;
+        let fixture = Fixture::new(server.url(), b"body")?;
+        fixture.db.save_upload_id("uid")?;
+        if marked_before {
+            fixture.db.mark_abort_pending()?;
+        }
+        let mut request = fixture.request();
+        request.globals.retries = 1;
+        ensure!(upload(request).await.is_err(), "{status}: stored");
+        assert_eq!(
+            fixture.db.abort_pending()?,
+            kept,
+            "{status} marked before: {marked_before}"
+        );
+    }
+    Ok(())
+}

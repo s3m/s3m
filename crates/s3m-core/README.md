@@ -226,10 +226,14 @@ refuses a `Db` saved for another key than the request's (`Db::saved_key`)
 before it sends anything. `upload` refuses a `Db` saved for another key too, and, in a `Db` of
 the client's own route, records that the multipart upload saved there is replaced
 before the PUT is sent (`Db::mark_replaced`), taking it back when the server
-refuses the PUT or the request surely never left (`Db::clear_abort_pending`,
+refuses or redirects the PUT or the request surely never left (`Db::clear_abort_pending`,
 `s3::Error::nothing_sent`); in a `Db` of another route it records nothing, its
-`ETag` included. The single PUTs of one `Db` (and of its clones) go one after the
-other. An upload the server will not abort can be retired from a `Db`
+`ETag` included. The uploads of one `Db` (and of its clones), `upload` and
+`upload_multipart`, go one after the other. An `ETag` saved in a state of a
+release before 0.25.0 is also recorded as this release's receipt (in the tree
+`stream::db::DB_RECEIPTS`), and `Db::new` takes such a state up again, for the
+client its metadata names, while its `ETag` is that receipt or it keeps a retired
+upload. An upload the server will not abort can be retired from a `Db`
 (`Db::retire_upload`, in the tree `stream::db::DB_RETIRED`): it is never resumed,
 the state is not cleaned, and `Db::retired_uploads` and `Db::forget_retired` are
 for the caller that aborts it later. `s3::ApiError::is_transient` is the

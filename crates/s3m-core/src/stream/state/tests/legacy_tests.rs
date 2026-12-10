@@ -349,3 +349,90 @@ fn a_legacy_upload_is_removed_only_by_the_client_its_metadata_names() {
     assert_eq!(own.upload_id().unwrap().as_deref(), Some("uid-1"));
     assert!(!crate::stream::upload_multipart::started_here(&f.s3, &own));
 }
+
+/// A pre-v2 upload this release completes, or stores a single PUT over, is taken up
+/// again by the client its metadata names: the `ETag` there is this release's own
+/// receipt. One saved by an earlier release is not, nor one of another client
+/// (#115).
+#[test]
+fn a_receipt_this_release_wrote_in_a_legacy_state_is_taken_up_again() {
+    for completion in [true, false] {
+        let f = Fixture::new();
+        f.multipart("key", 2, false, false);
+        wait_for_state_lock(&f.dir());
+        let etag = "\"9b2cf535f27731c974343645a3985328-2\"";
+        {
+            let own = f.put("key", 2).unwrap();
+            assert_eq!(own.path(), f.dir());
+            if completion {
+                own.save_completion("uid-2", etag).unwrap();
+            } else {
+                own.forget_multipart_upload().unwrap();
+                own.save_etag(etag).unwrap();
+            }
+        }
+        wait_for_state_lock(&f.dir());
+        let again = f.put("key", 2).unwrap();
+        assert_eq!(again.path(), f.dir(), "completion={completion}");
+        assert_eq!(again.cached_etag().unwrap().as_deref(), Some(etag));
+        drop(again);
+        wait_for_state_lock(&f.dir());
+
+        // An `ETag` saved after it by another writer is not this release's.
+        let storage = open_state(&f.dir()).unwrap();
+        storage
+            .insert(format!("etag {}", f.key("key", 2)), "\"other\"")
+            .unwrap();
+        storage.flush().unwrap();
+        drop(storage);
+        wait_for_state_lock(&f.dir());
+        let fresh = f.put("key", 2).unwrap();
+        assert_ne!(fresh.path(), f.dir());
+        assert_eq!(fresh.cached_etag().unwrap(), None);
+        let fresh_dir = fresh.path().to_owned();
+        drop(fresh);
+        wait_for_state_lock(&fresh_dir);
+        std::fs::remove_dir_all(&fresh_dir).unwrap();
+        wait_for_state_lock(&f.dir());
+
+        // Nor is one of another client: the metadata names another bucket.
+        let storage = open_state(&f.dir()).unwrap();
+        storage
+            .insert(format!("etag {}", f.key("key", 2)), etag)
+            .unwrap();
+        storage.flush().unwrap();
+        drop(storage);
+        let mut metadata = load_metadata(&f.dir()).unwrap();
+        metadata.bucket = "another".into();
+        write_metadata(f.home.path(), &metadata).unwrap();
+        wait_for_state_lock(&f.dir());
+        let other = f.put("key", 2).unwrap();
+        assert_ne!(other.path(), f.dir());
+    }
+}
+
+/// A pre-v2 state with an upload this release retired is taken up again by the
+/// client its metadata names, so that the upload is asked about again (#117).
+#[test]
+fn a_legacy_state_with_a_retired_upload_is_taken_up_again() {
+    let f = Fixture::new();
+    f.multipart("key", 2, false, false);
+    wait_for_state_lock(&f.dir());
+    {
+        let own = f.put("key", 2).unwrap();
+        assert_eq!(own.retire_upload().unwrap().as_deref(), Some("uid-2"));
+        // Complete there, with an `ETag` that is not this release's receipt.
+        own.db()
+            .insert(
+                format!("etag {}", f.key("key", 2)),
+                "\"9b2cf535f27731c974343645a3985328-2\"",
+            )
+            .unwrap();
+        own.flush().unwrap();
+        assert!(!legacy::receipt_is_its_own(own.db(), &f.key("key", 2)).unwrap());
+    }
+    wait_for_state_lock(&f.dir());
+    let again = f.put("key", 2).unwrap();
+    assert_eq!(again.path(), f.dir());
+    assert_eq!(again.retired_uploads().unwrap(), ["uid-2"]);
+}

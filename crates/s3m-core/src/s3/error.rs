@@ -279,6 +279,7 @@ mod tests {
             (400, Some("RequestTimeout"), true),
             (409, Some("OperationAborted"), true),
             (499, Some("ClientDisconnect"), true),
+            (400, Some("ServiceUnavailable"), true),
             (522, None, true),
             (524, None, true),
             (501, Some("InternalError"), false),

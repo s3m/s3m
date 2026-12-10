@@ -25,6 +25,10 @@ pub const DB_COMPLETED: &str = "completed uploads";
 /// it was saved under: uploads to abort that the server would not abort when asked.
 /// They are never resumed; they stay on record until an abort succeeds (#117).
 pub const DB_RETIRED: &str = "retired uploads";
+/// The `ETag`s this release saved in a state of a release before 0.25.0, by state key:
+/// a receipt there that is this release's own, which earlier releases do not read
+/// (#115).
+pub const DB_RECEIPTS: &str = "receipts";
 
 /// How long to wait for the state lock before reporting it as held: sled can keep
 /// the lock for a moment after a handle to the same state is dropped in this
@@ -209,7 +213,22 @@ impl Db {
                     });
                 }
             }
-            // A completed key's ETag is not taken: a state of these releases is shared
+            // One this release completed, stored a single PUT in, or retired an upload
+            // of, for the client its metadata names, is taken up again: its `ETag` is
+            // this release's own receipt, and a retired upload in it is asked about
+            // again (#115, #117).
+            if legacy::started_by(metadata.as_ref(), &old_key, s3)
+                && (legacy::receipt_is_its_own(&storage, &old_key)?
+                    || legacy::has_retired(&storage, &old_key)?)
+            {
+                return Ok(Self {
+                    storage,
+                    key: old_key,
+                    state_dir: old_dir,
+                    replacing: std::sync::Arc::default(),
+                });
+            }
+            // Any other completed key's ETag is not taken: a state of these releases is shared
             // by routes whose keys collide, and its metadata names only the last one
             // tried, so the ETag may be of another route's object, or of other bytes
             // than the ones the key names. The file is uploaded again once (#115).
@@ -580,8 +599,22 @@ impl Db {
                 Ok::<_, sled::transaction::ConflictableTransactionError<()>>(())
             })
             .map_err(|error| anyhow::anyhow!("could not record the completion: {error:?}"))?;
+        // After the `ETag`: a receipt counts only where it is the `ETag` on record.
+        if self.pre_v2() {
+            self.storage
+                .open_tree(DB_RECEIPTS)?
+                .insert(self.key.as_bytes(), etag.as_bytes())?;
+        }
         self.flush()?;
         Ok(())
+    }
+
+    /// Whether this is a state of a release before 0.25.0 (its key does not name a
+    /// route of its own).
+    fn pre_v2(&self) -> bool {
+        self.key
+            .split_once(' ')
+            .is_some_and(|(host, _)| !host.starts_with("v2-"))
     }
 
     /// Record that a single PUT is about to replace the multipart upload saved here: it
@@ -676,6 +709,11 @@ impl Db {
         let previous = self
             .storage
             .insert(format!("etag {}", self.key).as_bytes(), etag)?;
+        if self.pre_v2() {
+            self.storage
+                .open_tree(DB_RECEIPTS)?
+                .insert(self.key.as_bytes(), etag)?;
+        }
         self.storage.flush()?;
         state::touch_metadata(&self.state_dir)?;
         Ok(previous)
