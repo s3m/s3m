@@ -44,6 +44,11 @@ pub(super) async fn observe(listener: TcpListener, transcript: PathBuf) -> Resul
             lookups += 1;
             continue;
         }
+        // The object is not there yet: the saved upload may be resumed (#123, #127).
+        if first.starts_with("HEAD ") {
+            answer_not_found(reader).await?;
+            continue;
+        }
         let transcript = transcript.clone();
         let (active, peak, arrivals, gate) = (
             Arc::clone(&active),
@@ -124,6 +129,25 @@ pub(super) async fn observe(listener: TcpListener, transcript: PathBuf) -> Resul
     probe.peak = peak.load(Ordering::SeqCst);
     probe.lookups = lookups;
     Ok(probe)
+}
+
+/// Answer a `HEAD` of the object: there is none.
+async fn answer_not_found(mut reader: BufReader<tokio::net::TcpStream>) -> Result<()> {
+    loop {
+        let mut line = String::new();
+        ensure!(
+            reader.read_line(&mut line).await? != 0,
+            "truncated HTTP headers"
+        );
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut stream = reader.into_inner();
+    stream
+        .write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        .await?;
+    Ok(())
 }
 
 /// Answer `ListParts` for the saved upload: it is here, with no part yet.

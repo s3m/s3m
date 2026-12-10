@@ -342,6 +342,50 @@ fn stream_entry_json(entry: &StreamEntry) -> StreamEntryJson {
     }
 }
 
+/// A saved upload this client cannot tell is its own is resumed only while nothing
+/// says the object was stored since it was started, as `put` decides (#123, #127):
+/// completing it then would put back what it was created with.
+async fn refuse_unowned_after_a_store(
+    s3: &S3,
+    db: &Db,
+    metadata: &StreamMetadata,
+    s3m_dir: &Path,
+    id: &str,
+) -> Result<()> {
+    if db.is_own(s3) {
+        return Ok(());
+    }
+    let stored_here = db.check()?.is_some()
+        || Db::own_exists(
+            s3,
+            &metadata.key,
+            &metadata.checksum,
+            metadata.file_mtime,
+            s3m_dir,
+        )?;
+    let unanswered = if stored_here {
+        None
+    } else {
+        match crate::cli::actions::object_put::no_object_at(s3, &metadata.key).await {
+            Ok(true) => return Ok(()),
+            Ok(false) => None,
+            Err(error) => Some(error),
+        }
+    };
+    let upload_id = db.upload_id()?.unwrap_or_default();
+    let abort = s3m_core::s3::actions::AbortMultipartUpload::new(&metadata.key, &upload_id)
+        .command(&metadata.host, &metadata.bucket);
+    Err(anyhow!(
+        "Stream state {id} cannot be told to be this client's, and the object may have \
+         been stored since its upload was started, so it is not resumed: upload the file \
+         again (s3m <file> <host>/<bucket>/<key>). If the upload is not of another client, \
+         abort it with `{abort}`{}",
+        unanswered.map_or_else(String::new, |error| format!(
+            " (the server could not say whether it has the object: {error})"
+        ))
+    ))
+}
+
 fn find_entry(streams_dir: &Path, id: &str) -> Result<StreamEntry> {
     scan_streams(streams_dir)?
         .into_iter()
@@ -476,6 +520,7 @@ async fn resume_stream(
     );
 
     let db = validate_resume_db(&entry, &stream_metadata, id)?;
+    refuse_unowned_after_a_store(&s3, &db, &stream_metadata, streams_dir, id).await?;
 
     let file_size = file_metadata.len();
     let max_requests = calculate_max_requests(number);
@@ -1122,5 +1167,83 @@ mod tests {
             .unwrap();
 
         assert!(!broken_dir.exists());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod resume_unowned_tests {
+    use super::*;
+    use s3m_core::s3::{Credentials, Region};
+    use s3m_core::stream::state::StreamMode;
+    use secrecy::SecretString;
+
+    /// `streams resume` resumes the client's own state; one it cannot tell is its own
+    /// (a pre-v2 state taken up for another route) only while the server has no object
+    /// at the key, and otherwise says why, with the command that aborts the upload
+    /// (#123, #127).
+    #[tokio::test]
+    async fn an_upload_that_may_be_another_clients_is_resumed_only_where_nothing_is_stored() {
+        for (ours, status, refused) in [(true, 200, false), (false, 200, true), (false, 404, false)]
+        {
+            let mut server = mockito::Server::new_async().await;
+            let s3 = S3::new(
+                &Credentials::new("AKIA", &SecretString::new("secret".into())),
+                &Region::custom("us-east-1", server.url()),
+                Some("bucket".to_string()),
+                false,
+            );
+            let head = server
+                .mock("HEAD", "/bucket/key")
+                .with_status(status)
+                .expect(usize::from(!ours))
+                .create_async()
+                .await;
+            let dir = tempfile::tempdir().unwrap();
+            let state_dir = s3m_core::stream::state::state_dir(dir.path(), "checksum");
+            std::fs::create_dir_all(&state_dir).unwrap();
+            let key = format!("{} key 1", &s3.hash()[..8]);
+            let metadata = StreamMetadata {
+                version: 1,
+                id: "checksum".into(),
+                host: "s3".into(),
+                bucket: "bucket".into(),
+                key: "key".into(),
+                source_path: dir.path().join("source"),
+                checksum: "checksum".into(),
+                file_size: 10,
+                file_mtime: 1,
+                part_size: 5,
+                db_key: key.clone(),
+                created_at: 1,
+                updated_at: Some(1),
+                pipe: false,
+                compress: false,
+                encrypt: false,
+                mode: StreamMode::FileMultipart,
+            };
+            s3m_core::stream::state::write_metadata(dir.path(), &metadata).unwrap();
+            let db = Db::open_existing(&state_dir, key.clone()).unwrap();
+            db.save_upload_id("uid").unwrap();
+            if !ours {
+                db.db()
+                    .open_tree(s3m_core::stream::db::DB_ROUTES)
+                    .unwrap()
+                    .insert(key.as_bytes(), "v2-another-route")
+                    .unwrap();
+            }
+            let result =
+                refuse_unowned_after_a_store(&s3, &db, &metadata, dir.path(), "checksum").await;
+            assert_eq!(result.is_err(), refused, "ours {ours} status {status}");
+            if let Err(error) = result {
+                let error = error.to_string();
+                assert!(
+                    error.contains("s3m rm s3/bucket/key --abort uid"),
+                    "{error}"
+                );
+                assert!(!error.contains("  "), "{error}");
+            }
+            head.assert_async().await;
+        }
     }
 }

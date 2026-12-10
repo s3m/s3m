@@ -270,7 +270,8 @@ async fn handle_standard_file_upload(
         &blake3_checksum,
         db,
         local_file.size > part_size,
-    )?;
+    )
+    .await?;
 
     maybe_write_stream_metadata(s3, &request, &local_file, &db, &blake3_checksum, part_size)?;
 
@@ -367,7 +368,7 @@ async fn handle_standard_file_upload(
 /// to resume, and an upload whose abort is pending is never resumed: they go in the
 /// state of the client's own route, and leave the other as it is for the host it was
 /// started with.
-fn state_for(
+async fn state_for(
     s3: &S3,
     request: &PutObjectRequest,
     local_file: &LocalFile,
@@ -378,28 +379,20 @@ fn state_for(
     if db.is_own(s3) {
         return Ok(db);
     }
-    // A saved upload this client cannot tell is its own is resumed only while nothing
-    // says the object was stored since it was started: not when an object is on
-    // record beside it (a single PUT replaced it, #127), nor once the client's own
-    // route has a state of the file (its upload may have stored the object, its
-    // answer lost, #123). Completing it then would put back what it was created
-    // with.
-    let own_exists = Db::own_exists(
-        s3,
-        &request.key,
-        checksum,
-        local_file.mtime,
-        &request.s3m_dir,
-    )?;
-    if multipart && !db.abort_pending()? && db.check()?.is_none() && !own_exists {
+    if multipart && may_resume_unowned(s3, request, local_file, checksum, &db).await? {
         return Ok(db);
     }
     if multipart
         && !request.quiet
         && let Some(upload_id) = db.upload_id()?
     {
+        let abort = actions::AbortMultipartUpload::new(&request.key, &upload_id)
+            .command(&request.host, s3.bucket().unwrap_or_default());
         eprintln!(
-            "note: the multipart upload {upload_id} saved in {} may have been started by              another client, so it is kept as it is and not resumed; the file goes in a new              upload",
+            "note: the multipart upload {upload_id} saved in {} cannot be told to be this \
+             client's, and the object may have been stored since it was started: it is kept \
+             as it is, not resumed, and the file goes in a new upload. If it is not of \
+             another client, abort it with `{abort}`",
             db.path().display()
         );
     }
@@ -415,6 +408,45 @@ fn state_for(
         &request.s3m_dir,
     )
     .context("could not open upload state")
+}
+
+/// Whether a saved upload this client cannot tell is its own may be resumed: only while
+/// nothing says the object was stored since it was started. Not when its abort is
+/// pending, nor beside an object on record (a single PUT replaced it, #127), nor once
+/// the client's own route has a state of the file (its upload may have stored the
+/// object, its answer lost, #123), nor while the server has an object at the key, or
+/// cannot say it has none (a local `streams clean` may have taken the rest away).
+/// Completing it then would put back what it was created with.
+async fn may_resume_unowned(
+    s3: &S3,
+    request: &PutObjectRequest,
+    local_file: &LocalFile,
+    checksum: &str,
+    db: &Db,
+) -> Result<bool> {
+    if db.abort_pending()?
+        || db.check()?.is_some()
+        || Db::own_exists(
+            s3,
+            &request.key,
+            checksum,
+            local_file.mtime,
+            &request.s3m_dir,
+        )?
+    {
+        return Ok(false);
+    }
+    Ok(no_object_at(s3, &request.key).await.unwrap_or(false))
+}
+
+/// Whether the server says there is no object at `key` (a `HEAD` answered "not
+/// found") or that there is one; the error, as text, when it cannot say.
+pub(crate) async fn no_object_at(s3: &S3, key: &str) -> std::result::Result<bool, String> {
+    match actions::HeadObject::new(key, None).request(s3).await {
+        Ok(_) => Ok(false),
+        Err(error) if error.is_not_found() => Ok(true),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// A file uploaded in parts.
@@ -1173,6 +1205,13 @@ mod tests {
             let dir = TempDir::new().unwrap();
             let (request, local_file, legacy, key) =
                 unclaimed_legacy_upload(&s3, &dir, 5 * 1024 * 1024 + 1);
+            // No object at the key yet: the upload may be resumed, once looked up.
+            let absent = server
+                .mock("HEAD", "/bucket/key")
+                .with_status(404)
+                .expect(1)
+                .create_async()
+                .await;
             let lookup = server
                 .mock("GET", "/bucket/key")
                 .match_query(mockito::Matcher::UrlEncoded(
@@ -1199,6 +1238,7 @@ mod tests {
             .await
             .unwrap();
             assert!(report.contains("new-2"), "{code}: {report}");
+            absent.assert_async().await;
             lookup.assert_async().await;
             for mock in expected {
                 mock.assert_async().await;
@@ -1541,7 +1581,13 @@ mod tests {
     #[tokio::test]
     async fn an_upload_that_may_be_another_clients_is_not_completed_over_a_newer_object() {
         use mockito::Matcher;
-        for case in ["object beside it", "own state"] {
+        for case in [
+            "object beside it",
+            "own state",
+            "object on the server",
+            "server cannot say",
+            "abort pending",
+        ] {
             let mut server = Server::new_async().await;
             let s3 = mock_s3(&server.url());
             let dir = TempDir::new().unwrap();
@@ -1558,9 +1604,20 @@ mod tests {
                     .insert(key.as_bytes(), "v2-another-route")
                     .unwrap();
                 db.flush().unwrap();
-            } else {
+            } else if case == "own state" {
                 drop(Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap());
+            } else if case == "abort pending" {
+                let db = Db::open_existing(&legacy, key.clone()).unwrap();
+                db.mark_abort_pending().unwrap();
             }
+            // Whatever the server says of the object (a `streams clean` may have taken
+            // the local evidence away): only "not found" lets the upload be resumed.
+            let head = server.mock("HEAD", "/bucket/key").with_status(match case {
+                "object on the server" => 200,
+                "server cannot say" => 403,
+                _ => 404,
+            });
+            let _head = head.create_async().await;
             let old = Matcher::UrlEncoded("uploadId".into(), "upload-1".into());
             let untouched: Vec<_> = [
                 ("GET", old.clone()),

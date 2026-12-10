@@ -240,7 +240,16 @@ receipt and is the one the pre-v2 state of the file has for the key was copied
 there by 0.25.0 or 0.26.0: `Db::new` forgets it, and the file is uploaded again
 once. The uploads retired in the pre-v2 state of a file, for the route of the
 client, go to its v2 state when `Db::new` opens that one, so that they are asked
-about again. An upload the server will not abort can be retired from a `Db`
+about again.
+
+`Db::new` may give a state whose upload the client cannot tell is its own
+(`Db::is_own` is false: a pre-v2 state without metadata, or taken up for another
+route). The `s3m` CLI resumes such an upload only while nothing says the object
+was stored since it was started: no abort pending, no `ETag` on record beside
+it, no state of the client's own route (`Db::own_exists`), and a `HEAD` of the
+key answered "not found"; otherwise it uploads in `Db::own`. `upload_multipart`
+does not decide this: a library caller that passes it such a state resumes the
+upload. An upload the server will not abort can be retired from a `Db`
 (`Db::retire_upload`, in the tree `stream::db::DB_RETIRED`): it is never resumed,
 the state is not cleaned, and `Db::retired_uploads` and `Db::forget_retired` are
 for the caller that aborts it later. `s3::ApiError::is_transient` is the
