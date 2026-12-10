@@ -294,6 +294,15 @@ impl Db {
         &self.key
     }
 
+    /// The object key this state is of: the state key is the route, the key and
+    /// the file's modification time, each separated by a space (the key may hold
+    /// spaces, the others do not).
+    #[must_use]
+    pub fn saved_key(&self) -> Option<&str> {
+        let (_, rest) = self.key.split_once(' ')?;
+        rest.rsplit_once(' ').map(|(key, _)| key)
+    }
+
     /// # Errors
     ///
     /// Will return `Err` if can not query the db

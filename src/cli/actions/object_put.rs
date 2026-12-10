@@ -311,6 +311,12 @@ async fn handle_standard_file_upload(
         return upload.run(db).await;
     }
 
+    // A multipart upload saved here is replaced by this PUT and is to be aborted: on
+    // record before the PUT saves its ETag, so that a run stopped between the two
+    // still knows it is open, and never forgets it with the ETag (#115).
+    if db.upload_id()?.is_some() {
+        db.mark_abort_pending()?;
+    }
     let etag = upload(UploadRequest {
         s3,
         key: &request.key,
@@ -345,30 +351,21 @@ fn state_for(
     db: Db,
     multipart: bool,
 ) -> Result<Db> {
-    let pending = db.abort_pending()?;
-    if db.is_own(s3) || (multipart && !pending) {
+    if db.is_own(s3) || (multipart && !db.abort_pending()?) {
         return Ok(db);
     }
-    // The object an upload stored, where the upload it replaced is to be aborted: its
-    // ETag goes with it, so a current object is still not uploaded again.
-    let stored = if pending { db.cached_etag()? } else { None };
-    // Let go of it first: another client may be waiting to open it.
+    // Let go of it first: another client may be waiting to open it. Nothing of it
+    // goes with the file, not its ETag either: what it says is of the route it was
+    // started on.
     drop(db);
-    let own = Db::own(
+    Db::own(
         s3,
         &request.key,
         checksum,
         local_file.mtime,
         &request.s3m_dir,
     )
-    .context("could not open upload state")?;
-    if let Some(etag) = stored
-        && own.cached_etag()?.is_none()
-        && own.upload_id()?.is_none()
-    {
-        own.save_etag(&etag)?;
-    }
-    Ok(own)
+    .context("could not open upload state")
 }
 
 /// A file uploaded in parts.
@@ -539,7 +536,8 @@ fn maybe_write_stream_metadata(
     // A pre-v2 directory (named by the file's hash) keeps the metadata it has: what
     // this client wrote there would name it as the one that started the upload,
     // which only that metadata can tell (#115). Where it does name this client, the
-    // file is now where it was read from, for `streams resume`.
+    // file is now where it was read from, through the host as it is named now, for
+    // `streams resume`; the bucket, the key and the state key stay as they are.
     if id == blake3_checksum {
         if !db.is_own(s3) {
             return Ok(());
@@ -547,6 +545,8 @@ fn maybe_write_stream_metadata(
         let mut metadata =
             load_metadata(db.path()).context("could not read stream state metadata")?;
         metadata.source_path.clone_from(&local_file.path);
+        metadata.host.clone_from(&request.host);
+        id.clone_into(&mut metadata.id);
         metadata.updated_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .ok()
@@ -857,8 +857,9 @@ mod tests {
         kept(&legacy, key);
     }
 
-    /// The abort that a 0.24.0 client left pending, of an upload this client cannot tell
-    /// is its own, is not retried from here when the object is found current (#115).
+    /// The abort that a client left pending, of an upload this client cannot tell is
+    /// its own, is not retried from here, and its `ETag` is not taken as this route's
+    /// (#115): the file goes again in a new upload in the client's own state.
     #[tokio::test]
     async fn a_pending_abort_of_an_upload_it_cannot_tell_is_its_own_is_not_retried() {
         let mut server = Server::new_async().await;
@@ -875,6 +876,45 @@ mod tests {
             .mock("HEAD", "/bucket/key")
             .with_status(200)
             .with_header("etag", "\"stored\"")
+            .expect(0)
+            .create_async()
+            .await;
+        let mut expected = serve_new_upload(&mut server).await;
+        expected.extend(untouched(&mut server).await);
+        super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+            .await
+            .unwrap();
+        head.assert_async().await;
+        for mock in expected {
+            mock.assert_async().await;
+        }
+        let db = Db::open_existing(&legacy, key).unwrap();
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
+        assert_eq!(db.cached_etag().unwrap().as_deref(), Some("\"stored\""));
+        assert!(db.abort_pending().unwrap());
+    }
+
+    /// The multipart upload a single PUT replaces is on record as to be aborted before
+    /// the PUT: a PUT that fails, or a run stopped after it, leaves it to be aborted,
+    /// never to be forgotten with an `ETag`.
+    #[tokio::test]
+    async fn the_upload_a_single_put_replaces_is_to_be_aborted_before_the_put() {
+        let mut server = Server::new_async().await;
+        let s3 = mock_s3(&server.url());
+        let dir = TempDir::new().unwrap();
+        let (request, local_file, legacy, _) = unclaimed_legacy_upload(&s3, &dir, 4);
+        std::fs::remove_dir_all(&legacy).unwrap();
+        let checksum = super::blake3_checksum(&local_file.path, true).unwrap();
+        {
+            let db = Db::own(&s3, "key", &checksum, local_file.mtime, dir.path()).unwrap();
+            db.save_upload_id("upload-1").unwrap();
+            db.create_part(1, 0, 4, None).unwrap();
+        }
+        let refused = server
+            .mock("PUT", "/bucket/key")
+            .with_status(403)
+            .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+            .expect_at_least(1)
             .create_async()
             .await;
         let abort = server
@@ -883,14 +923,17 @@ mod tests {
             .expect(0)
             .create_async()
             .await;
-        super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
-            .await
-            .unwrap();
-        head.assert_async().await;
+        let mtime = local_file.mtime;
+        let result =
+            super::handle_standard_file_upload(&s3, request, super::GlobalArgs::new(), local_file)
+                .await;
+        assert!(result.is_err());
+        refused.assert_async().await;
         abort.assert_async().await;
-        let db = Db::open_existing(&legacy, key).unwrap();
+        let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
         assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
         assert!(db.abort_pending().unwrap());
+        assert_eq!(db.cached_etag().unwrap(), None);
     }
 
     /// A new multipart upload `upload-2` of a 5 MiB + 1 byte file at `key`: its
@@ -1009,7 +1052,7 @@ mod tests {
     /// the file: when the object that upload stored is gone, the file is uploaded
     /// again in a new multipart upload, never by completing the replaced one. The
     /// client's own is aborted first; one it cannot tell is its own is left as it is
-    /// (#115), with its `ETag` and its pending abort.
+    /// (#115), with its `ETag` and its pending abort, which say nothing of this route.
     #[tokio::test]
     async fn an_upload_whose_abort_is_pending_is_never_completed() {
         use mockito::Matcher;
@@ -1032,10 +1075,11 @@ mod tests {
             replaced.save_etag("\"stored\"").unwrap();
             replaced.mark_abort_pending().unwrap();
             drop(replaced);
+            // Only the client's own ETag is checked: another's stays with its state.
             let head = server
                 .mock("HEAD", "/bucket/key")
                 .with_status(404)
-                .expect_at_least(1)
+                .expect(usize::from(own))
                 .create_async()
                 .await;
             let abort = server
@@ -1093,7 +1137,7 @@ mod tests {
         let before = StreamMetadata {
             version: 1,
             id: id.clone(),
-            host: "s3".into(),
+            host: "an-alias-since-renamed".into(),
             bucket: "bucket".into(),
             key: "key".into(),
             source_path: dir.path().join("where-it-was.bin"),
@@ -1127,6 +1171,7 @@ mod tests {
         refused.assert_async().await;
         let after = load_metadata(&legacy).unwrap();
         assert_eq!(after.source_path, path);
+        assert_eq!(after.host, "s3");
         assert_eq!(after.db_key, before.db_key);
         assert_eq!(after.bucket, before.bucket);
         assert_eq!(after.created_at, 7);

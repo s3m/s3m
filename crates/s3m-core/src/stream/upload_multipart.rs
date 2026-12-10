@@ -61,6 +61,14 @@ struct UploadPartRequest<'a> {
 /// # Errors
 /// Will return an error if the upload fails
 pub async fn upload_multipart(request: MultipartUploadRequest<'_>) -> Result<String> {
+    // The state is of one object: one of another key would be resumed, aborted or
+    // cleared on an answer about this one. Nothing is sent, nothing changes.
+    if request.sdb.saved_key() != Some(request.key) {
+        return Err(anyhow!(
+            "the upload state given is not of the key {}: nothing was sent",
+            request.key
+        ));
+    }
     let source = check_source_size(&request).await?;
 
     log::debug!(
@@ -3242,6 +3250,43 @@ mod tests {
         assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
         assert_eq!(db.db_uploaded().unwrap().len(), 1);
         assert_eq!(db.check().unwrap(), None);
+    }
+
+    /// A state is of one object: given with another key, nothing is sent and the
+    /// state is left as it is, whatever the server would answer for that key.
+    #[tokio::test]
+    async fn a_state_of_another_key_is_refused() {
+        let mut server = Server::new_async().await;
+        let s3 = checksum_s3(&server);
+        let dir = tempfile::tempdir().unwrap();
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        file.write_all(b"0123456789").unwrap();
+        let db = Db::new(&s3, "original key", "checksum", 1, dir.path()).unwrap();
+        assert_eq!(db.saved_key(), Some("original key"));
+        db.save_upload_id("uid").unwrap();
+        db.create_parts([(1, 0, 4), (2, 4, 4), (3, 8, 2)], None)
+            .unwrap();
+        let mut nothing = Vec::new();
+        for method in ["GET", "PUT", "POST", "DELETE"] {
+            nothing.push(
+                server
+                    .mock(method, Matcher::Any)
+                    .match_query(Matcher::Any)
+                    .expect(0)
+                    .create_async()
+                    .await,
+            );
+        }
+        let error = upload_multipart(ten_bytes_in_parts_of_four(&s3, &db, file.path()))
+            .await
+            .unwrap_err()
+            .to_string();
+        for mock in nothing {
+            mock.assert_async().await;
+        }
+        assert!(error.contains("not of the key"), "{error}");
+        assert_eq!(db.upload_id().unwrap().as_deref(), Some("uid"));
+        assert_eq!(db.db_parts().unwrap().len(), 3);
     }
 
     /// An upload whose abort is pending was replaced by another upload of the file:
