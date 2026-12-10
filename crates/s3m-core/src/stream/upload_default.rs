@@ -52,6 +52,8 @@ pub async fn upload(request: UploadRequest<'_>) -> Result<String> {
         let source = source_before_attempt(&request).await?;
         match put_object(&request, progress.as_ref()).await {
             Ok(response) => {
+                // Stored: a multipart upload saved here is replaced, whatever comes next.
+                request.sdb.mark_replaced()?;
                 if let Some(change) = source.change(request.file).await {
                     return Err(source_changed(&change).into());
                 }

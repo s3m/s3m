@@ -87,14 +87,20 @@ impl Fixture {
         storage.flush().unwrap();
     }
 
-    fn complete_pair(&self, second: &str, etag: &str) {
+    /// `carried`: the `ETag` each of the two takes up; only the one the metadata names
+    /// as this client's has one (#115).
+    fn complete_pair(&self, second: &str, carried: [Option<&str>; 2]) {
         wait_for_state_lock(&self.dir());
         let entries = scan_streams(self.home.path()).unwrap();
         assert_eq!(entries.len(), 1, "{entries:?}");
         assert_eq!(entries[0].status, StreamStatus::Complete);
-        for (object, mtime) in [("first", 1), (second, 2)] {
+        for ((object, mtime), etag) in [("first", 1), (second, 2)].into_iter().zip(carried) {
             let db = self.put(object, mtime).unwrap();
-            assert_eq!(db.cached_etag().unwrap().as_deref(), Some(etag));
+            assert_eq!(
+                db.cached_etag().unwrap().as_deref(),
+                etag,
+                "{object} {mtime}"
+            );
             let path = db.path().to_owned();
             drop(db);
             wait_for_state_lock(&path);
@@ -135,7 +141,8 @@ fn completed_legacy_single_puts_are_removable_and_rerunnable() {
     }
     storage.flush().unwrap();
     drop(storage);
-    f.complete_pair("second", "\"done\"");
+    // No metadata names either: nothing is carried.
+    f.complete_pair("second", [None, None]);
 }
 
 #[test]
@@ -145,7 +152,11 @@ fn completed_legacy_multiparts_are_removable_and_rerunnable() {
             let f = Fixture::new();
             f.multipart("first", 1, checksum_record, true);
             f.multipart(second, 2, checksum_record, true);
-            f.complete_pair(second, "\"9b2cf535f27731c974343645a3985328-2\"");
+            // The metadata names the last one written.
+            f.complete_pair(
+                second,
+                [None, Some("\"9b2cf535f27731c974343645a3985328-2\"")],
+            );
         }
     }
 }
@@ -163,10 +174,8 @@ fn unfinished_legacy_mtime_owns_the_parts() {
         drop(open);
         let done = f.put("key", 1).unwrap();
         assert!(done.db_parts().unwrap().is_empty());
-        assert_eq!(
-            done.cached_etag().unwrap().as_deref(),
-            Some("\"9b2cf535f27731c974343645a3985328-2\"")
-        );
+        // The metadata names the unfinished one: the ETag of the other is not taken.
+        assert_eq!(done.cached_etag().unwrap(), None);
         drop(done);
         wait_for_state_lock(&f.dir());
         let entries = scan_streams(f.home.path()).unwrap();

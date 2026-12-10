@@ -319,14 +319,11 @@ async fn handle_standard_file_upload(
         return upload.run(db).await;
     }
 
-    // A multipart upload saved here is replaced by this PUT and is to be aborted: on
-    // record before the PUT saves its ETag, so that a run stopped between the two
-    // still knows it is open, and never forgets it with the ETag (#115).
-    let marked = db.upload_id()?.is_some() && !db.abort_pending()?;
-    if marked {
-        db.mark_abort_pending()?;
-    }
-    let put = upload(UploadRequest {
+    // A multipart upload saved here is replaced once this PUT stores the object: the
+    // library records that it is to be aborted as soon as the server accepts it (#115).
+    // A PUT that fails, or is stopped before, replaced nothing, and the upload stays to
+    // be resumed.
+    let etag = upload(UploadRequest {
         s3,
         key: &request.key,
         file: &local_file.path,
@@ -340,19 +337,7 @@ async fn handle_standard_file_upload(
         additional_checksum,
         globals,
     })
-    .await;
-    // A PUT that failed replaced nothing that it knows of: the multipart upload stays
-    // to be resumed. (Had the server stored it anyway, the upload resumed completes
-    // with the same bytes, or the next PUT marks it again.)
-    let etag = match put {
-        Ok(etag) => etag,
-        Err(error) => {
-            if marked {
-                db.clear_abort_pending()?;
-            }
-            return Err(error);
-        }
-    };
+    .await?;
 
     abort_replaced_multipart_upload(s3, &request.host, &request.key, &db).await;
 
@@ -915,13 +900,14 @@ mod tests {
         assert!(db.abort_pending().unwrap());
     }
 
-    /// The multipart upload a single PUT replaces is to be aborted: on record before
-    /// the PUT is sent, so a run stopped while it is on its way still knows it is
-    /// open; a PUT that the server refuses replaced nothing, and the upload stays to
-    /// be resumed (#115).
+    /// The multipart upload a single PUT replaces is to be aborted as soon as the server
+    /// accepts the PUT, whatever fails after (here the file changed while it was sent):
+    /// never resumed with what it was created with. A PUT that the server refuses, or
+    /// that is stopped before an answer, replaced nothing, and the upload stays to be
+    /// resumed (#115).
     #[tokio::test]
-    async fn the_upload_a_single_put_replaces_is_to_be_aborted_before_the_put() {
-        for stopped in [false, true] {
+    async fn the_upload_a_single_put_replaces_is_to_be_aborted_once_it_is_stored() {
+        for case in ["refused", "stopped", "stored"] {
             let mut server = Server::new_async().await;
             let s3 = mock_s3(&server.url());
             let dir = TempDir::new().unwrap();
@@ -933,15 +919,26 @@ mod tests {
                 db.save_upload_id("upload-1").unwrap();
                 db.create_part(1, 0, 4, None).unwrap();
             }
+            let source = local_file.path.clone();
             let put = server.mock("PUT", "/bucket/key").expect_at_least(1);
-            let put = if stopped {
-                put.with_body_from_request(|_| {
+            let put = match case {
+                "refused" => put
+                    .with_status(403)
+                    .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>"),
+                "stopped" => put.with_body_from_request(|_| {
                     std::thread::sleep(std::time::Duration::from_secs(3));
                     Vec::new()
-                })
-            } else {
-                put.with_status(403)
-                    .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+                }),
+                _ => put
+                    .with_header("etag", "\"stored\"")
+                    .with_body_from_request(move |_| {
+                        let mut file = std::fs::OpenOptions::new()
+                            .append(true)
+                            .open(&source)
+                            .unwrap();
+                        std::io::Write::write_all(&mut file, b"!").unwrap();
+                        Vec::new()
+                    }),
             }
             .create_async()
             .await;
@@ -958,17 +955,17 @@ mod tests {
                 super::GlobalArgs::new(),
                 local_file,
             );
-            if stopped {
+            if case == "stopped" {
                 let gone = tokio::time::timeout(std::time::Duration::from_millis(500), run).await;
                 assert!(gone.is_err(), "the PUT was not on its way");
             } else {
-                assert!(run.await.is_err());
+                assert!(run.await.is_err(), "{case}");
             }
             put.assert_async().await;
             abort.assert_async().await;
             let db = Db::own(&s3, "key", &checksum, mtime, dir.path()).unwrap();
             assert_eq!(db.upload_id().unwrap().as_deref(), Some("upload-1"));
-            assert_eq!(db.abort_pending().unwrap(), stopped, "stopped: {stopped}");
+            assert_eq!(db.abort_pending().unwrap(), case == "stored", "{case}");
             assert_eq!(db.cached_etag().unwrap(), None);
         }
     }

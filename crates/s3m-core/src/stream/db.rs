@@ -199,9 +199,11 @@ impl Db {
                         state_dir: old_dir,
                     });
                 }
-            } else {
+            } else if legacy::started_by(metadata.as_ref(), &old_key, s3) {
                 // A completed key can still have a cached ETag and multipart ID.
-                // Carry only the ETag for the HEAD check into its own directory.
+                // Carry only the ETag for the HEAD check into its own directory,
+                // and only where the metadata names this client: the key may be
+                // another route's, whose object the ETag says nothing of.
                 completed_etag = storage.get(format!("etag {old_key}"))?;
             }
         }
@@ -564,14 +566,17 @@ impl Db {
         Ok(())
     }
 
-    /// Take back [`Db::mark_abort_pending`]: the upload is not to be aborted.
+    /// Record that a single PUT stored the object: a multipart upload saved here is
+    /// replaced, and is to be aborted ([`Db::mark_abort_pending`]), never resumed. It is
+    /// recorded as soon as the server accepts the PUT, before anything else is checked
+    /// or saved, and never before (#115).
     ///
     /// # Errors
     /// Returns an error if the saved state cannot be updated.
-    pub fn clear_abort_pending(&self) -> Result<()> {
-        self.storage
-            .remove(format!("abort {}", self.key).as_bytes())?;
-        self.flush()?;
+    pub fn mark_replaced(&self) -> Result<()> {
+        if self.storage.contains_key(&self.key)? && !self.abort_pending()? {
+            self.mark_abort_pending()?;
+        }
         Ok(())
     }
 
