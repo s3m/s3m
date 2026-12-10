@@ -35,6 +35,13 @@ pub const DB_RECEIPTS: &str = "receipts";
 /// apart, and the metadata names whichever client wrote it last (#127).
 pub const DB_ROUTES: &str = "routes";
 
+#[cfg(test)]
+thread_local! {
+    /// Makes the next [`Db::clear_abort_pending`] of this thread fail, as a state that
+    /// cannot be written would.
+    pub(crate) static FAIL_NEXT_CLEAR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// How long to wait for the state lock before reporting it as held: sled can keep
 /// the lock for a moment after a handle to the same state is dropped in this
 /// process (a background flush still owns the file). A lock held by another s3m
@@ -903,6 +910,10 @@ impl Db {
     /// # Errors
     /// Returns an error if the saved state cannot be updated.
     pub fn clear_abort_pending(&self) -> Result<()> {
+        #[cfg(test)]
+        if FAIL_NEXT_CLEAR.take() {
+            return Err(anyhow::anyhow!("the state could not be updated"));
+        }
         self.storage
             .remove(format!("abort {}", self.key).as_bytes())?;
         self.flush()?;

@@ -1036,3 +1036,33 @@ async fn a_put_whose_file_cannot_be_opened_takes_its_mark_back() -> Result<()> {
     assert_eq!(fixture.db.upload_id()?.as_deref(), Some("uid"));
     Ok(())
 }
+
+/// When the mark of a refused PUT cannot be taken back, the PUT's own error is the one
+/// reported, and the mark stays: the next run aborts the upload, it never resumes it
+/// (#122).
+#[tokio::test]
+async fn a_mark_that_cannot_be_taken_back_keeps_the_puts_error() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let _put = server
+        .mock("PUT", "/bucket/key")
+        .with_status(403)
+        .with_body("<Error><Code>AccessDenied</Code><Message>no</Message></Error>")
+        .create_async()
+        .await;
+    let fixture = Fixture::new(server.url(), b"body")?;
+    fixture.db.save_upload_id("uid")?;
+    let mut request = fixture.request();
+    request.globals.retries = 1;
+    crate::stream::db::FAIL_NEXT_CLEAR.set(true);
+    let error = upload(request)
+        .await
+        .err()
+        .ok_or_else(|| anyhow::anyhow!("a refused PUT stored"))?;
+    ensure!(
+        !crate::stream::db::FAIL_NEXT_CLEAR.get(),
+        "no clear was tried"
+    );
+    assert!(error.to_string().contains("AccessDenied"), "{error}");
+    ensure!(fixture.db.abort_pending()?, "the mark was taken back");
+    Ok(())
+}
