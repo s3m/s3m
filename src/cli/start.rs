@@ -113,14 +113,100 @@ fn handle_config_only_subcommands(
     }
 
     if matches.subcommand_matches("show").is_some() {
-        println!("Hosts:");
-        for key in config.hosts.keys() {
-            println!("   - {key}");
-        }
+        print_hosts(config);
         exit(0);
     }
 
     Ok(None)
+}
+
+fn print_hosts(config: &Config) {
+    println!("Hosts:");
+    let width = config
+        .hosts
+        .keys()
+        .map(|name| name.chars().count())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(2);
+    for (name, host) in &config.hosts {
+        match host_place(host.endpoint.as_deref(), host.region.as_deref()) {
+            Some(place) if !place_contains_key(&place, host) => {
+                let pad = " ".repeat(width.saturating_sub(name.chars().count()));
+                println!("   - {name}{pad}({place})");
+            }
+            _ => println!("   - {name}"),
+        }
+    }
+}
+
+/// An endpoint path can carry a configured key. Omit the place rather than print it.
+fn place_contains_key(place: &str, host: &Host) -> bool {
+    let secret = host.secret_key.expose_secret();
+    let enc = host.enc_key.as_ref().map(ExposeSecret::expose_secret);
+    (!host.access_key.is_empty() && place.contains(&host.access_key))
+        || (!secret.is_empty() && place.contains(secret))
+        || enc.is_some_and(|key| !key.is_empty() && place.contains(key))
+}
+
+/// Where a host points, for `s3m show`. An endpoint names a custom provider.
+/// A region alone is AWS. Nothing here is a key.
+fn host_place(endpoint: Option<&str>, region: Option<&str>) -> Option<String> {
+    let endpoint = endpoint.map(str::trim).filter(|value| !value.is_empty());
+    if let Some(endpoint) = endpoint {
+        return display_endpoint(endpoint);
+    }
+    region
+        .map(str::trim)
+        .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
+        .map(|region| format!("AWS - {region}"))
+}
+
+/// The endpoint as the operator configured it, without userinfo, query or fragment.
+/// A value that cannot be shown without a credential is omitted.
+fn display_endpoint(raw: &str) -> Option<String> {
+    if raw.chars().any(char::is_control) {
+        return None;
+    }
+    if !raw.contains(['@', '?', '#']) {
+        return Some(raw.to_string());
+    }
+    let had_scheme = raw.split_once("://").is_some_and(|(scheme, rest)| {
+        !rest.is_empty()
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+    });
+    if raw.contains("://") && !had_scheme {
+        return None;
+    }
+    let owned;
+    let candidate = if had_scheme {
+        raw
+    } else {
+        owned = format!("https://{raw}");
+        owned.as_str()
+    };
+    let url = url::Url::parse(candidate).ok()?;
+    let host = match url.host()? {
+        url::Host::Ipv6(addr) => format!("[{addr}]"),
+        other => other.to_string(),
+    };
+    let mut shown = if had_scheme {
+        format!("{}://{host}", url.scheme())
+    } else {
+        host
+    };
+    if let Some(port) = url.port() {
+        shown = format!("{shown}:{port}");
+    }
+    let path = url.path();
+    if path != "/" {
+        shown.push_str(path);
+    }
+    if shown.chars().any(char::is_control) || shown.contains(['@', '?', '#']) {
+        None
+    } else {
+        Some(shown)
+    }
 }
 
 fn apply_host_defaults(host: &Host, global_args: &mut GlobalArgs) -> Result<()> {
@@ -371,5 +457,69 @@ hosts:
 
         assert!(state_dir(tmp_dir.path(), "good").exists());
         assert!(!state_dir(tmp_dir.path(), "broken").exists());
+    }
+
+    #[test]
+    fn host_place_names_the_endpoint_or_the_aws_region() {
+        assert_eq!(
+            host_place(None, Some("us-east-1")).as_deref(),
+            Some("AWS - us-east-1")
+        );
+        assert_eq!(
+            host_place(None, Some("  eu-central-1  ")).as_deref(),
+            Some("AWS - eu-central-1")
+        );
+        assert_eq!(
+            host_place(Some("  http://127.0.0.1:9  "), None).as_deref(),
+            Some("http://127.0.0.1:9")
+        );
+        assert_eq!(
+            host_place(Some("s3.us-west-000.backblazeb2.com"), None).as_deref(),
+            Some("s3.us-west-000.backblazeb2.com")
+        );
+        assert_eq!(
+            host_place(Some("https://rustfs.example.com"), Some("us-east-1"),).as_deref(),
+            Some("https://rustfs.example.com")
+        );
+        assert_eq!(host_place(None, None), None);
+        assert_eq!(
+            host_place(Some("   "), Some("us-east-1")).as_deref(),
+            Some("AWS - us-east-1")
+        );
+        assert_eq!(
+            host_place(Some("http://127.0.0.1:9"), None).as_deref(),
+            Some("http://127.0.0.1:9")
+        );
+    }
+
+    #[test]
+    fn host_place_drops_credentials_from_the_endpoint() {
+        let shown = host_place(
+            Some("https://user:s3cret@minio.example:9000/base?token=s3cret#frag"),
+            Some("us-east-1"),
+        );
+        assert_eq!(shown.as_deref(), Some("https://minio.example:9000/base"));
+        let shown = shown.unwrap();
+        assert!(!shown.contains("s3cret"));
+        assert!(!shown.contains("user"));
+        assert!(!shown.contains("token"));
+
+        assert_eq!(
+            host_place(Some("operator:s3cret@minio.example:9000"), None).as_deref(),
+            Some("minio.example:9000")
+        );
+        assert_eq!(
+            host_place(Some("https://[::1]:9000"), None).as_deref(),
+            Some("https://[::1]:9000")
+        );
+        assert_eq!(
+            host_place(Some("ftp://user:s3cret@files.example"), None),
+            None
+        );
+        assert_eq!(
+            host_place(Some("http://ok.example\nX-Secret: s3cret"), None),
+            None
+        );
+        assert_eq!(host_place(None, Some("us-east-1\nsecret")), None);
     }
 }

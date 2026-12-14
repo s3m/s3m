@@ -142,7 +142,8 @@ fn test_show_lists_configured_host_names_without_secrets() {
 
         assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
         assert_eq!(
-            stdout, "Hosts:\n   - aws\n   - backup\n   - s3\n",
+            stdout,
+            "Hosts:\n   - aws     (AWS - us-east-1)\n   - backup  (AWS - eu-west-1)\n   - s3      (http://127.0.0.1:9)\n",
             "{args:?}"
         );
         assert!(stderr.is_empty(), "{args:?}: {stderr}");
@@ -151,7 +152,6 @@ fn test_show_lists_configured_host_names_without_secrets() {
             ("a secret_key", SHOW_SECRET),
             ("the enc_key", SHOW_ENC_KEY),
             ("an access_key", "AKID"),
-            ("the endpoint", "127.0.0.1"),
         ] {
             assert!(!stdout.contains(value), "{args:?} printed {what}");
         }
@@ -193,6 +193,35 @@ fn test_show_fails_on_missing_or_malformed_config_without_leaking() {
     }
 }
 
+#[test]
+fn test_show_prints_custom_endpoints_without_credentials() {
+    let home = tempdir().unwrap();
+    let config = home.path().join("hosts.yml");
+    fs::write(
+        &config,
+        format!(
+            "---\nhosts:\n  minio:\n    endpoint: https://operator:{SHOW_SECRET}@minio.example:9000/base?token={SHOW_SECRET}#frag\n    region: us-east-1\n    access_key: AKIDMINIO\n    secret_key: {SHOW_SECRET}\n  blank:\n    endpoint: \"   \"\n    region: ap-southeast-2\n    secret_key: {SHOW_SECRET}\n  unnamed:\n    secret_key: {SHOW_SECRET}\n  pathkey:\n    endpoint: https://files.example/{SHOW_SECRET}\n    secret_key: {SHOW_SECRET}\n"
+        ),
+    )
+    .unwrap();
+
+    let output = run_with_home(home.path(), &["--config", config.to_str().unwrap(), "show"]);
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "Hosts:\n   - blank    (AWS - ap-southeast-2)\n   - minio    (https://minio.example:9000/base)\n   - pathkey\n   - unnamed\n",
+    );
+    assert!(!stdout.contains(SHOW_SECRET), "show printed a credential");
+    assert!(
+        !stdout.contains("operator"),
+        "show printed endpoint userinfo"
+    );
+    assert!(!stdout.contains("AKID"), "show printed an access key");
+}
+
 /// A run of the binary from a test gets a home of its own: the states and the
 /// configuration it writes never go to the user's `~/.config/s3m` (#125).
 #[test]
@@ -204,10 +233,9 @@ fn test_runs_never_write_to_the_users_home() {
         .find(|(name, _)| *name == "HOME")
         .and_then(|(_, value)| *value)
         .expect("HOME is set");
-    assert!(
-        home.to_string_lossy()
-            .starts_with(&*std::env::temp_dir().to_string_lossy())
-    );
+    assert!(home
+        .to_string_lossy()
+        .starts_with(&*std::env::temp_dir().to_string_lossy()));
     assert!(envs.contains(&(std::ffi::OsStr::new("S3M_HOME"), None)));
 
     // Every test that starts the binary itself sets its home, `S3M_HOME` included:

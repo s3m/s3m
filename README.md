@@ -147,6 +147,14 @@ uploads, so a single `ls` returns the complete set unless you limit it.
 * `rm --older-than` is not subject to this limit and still considers every
   matching object.
 
+### Show configured hosts
+
+```bash
+s3m show
+```
+
+Each host is listed with its endpoint. A host that has a region and no endpoint is listed as `AWS - <region>`. Names are padded to the longest name plus two spaces, so the endpoints start in one column. Keys are not printed.
+
 ### Usage summary
 
 ```bash
