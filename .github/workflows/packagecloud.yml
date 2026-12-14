@@ -13,6 +13,9 @@ on:
       PACKAGECLOUD_TOKEN:
         required: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -22,7 +25,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Install dependencies
         run: sudo apt -y install musl-dev musl-tools
@@ -37,7 +42,7 @@ jobs:
         run: cargo build --release --locked --target x86_64-unknown-linux-musl
 
       - name: Setup Ruby
-        uses: ruby/setup-ruby@v1
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: 3
           bundler-cache: true
@@ -57,7 +62,7 @@ jobs:
 
       - name: Get description
         run: echo "DESCRIPTION=$(grep -oP -m 1 'description = "\K[^"]+' Cargo.toml)"
-          >> $GITHUB_ENV
+          >> "$GITHUB_ENV"
 
       - name: Create dist dir
         run: mkdir dist
