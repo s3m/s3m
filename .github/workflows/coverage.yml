@@ -20,7 +20,7 @@ jobs:
       checks: write
       statuses: write
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -103,7 +103,7 @@ jobs:
       # Only coverage.lcov: without disable_search the action also uploads every
       # coverage-like file it finds, and plugins: noop skips its gcov search (#94).
       - name: Upload to codecov.io
-        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        uses: codecov/codecov-action@v7
         timeout-minutes: 10
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
@@ -114,4 +114,4 @@ jobs:
           flags: rust
 
       - name: Coveralls GitHub Action
-        uses: coverallsapp/github-action@8d6379e14d29928660c4ba802d8e85393440b329 # v2.3.8
+        uses: coverallsapp/github-action@v2
