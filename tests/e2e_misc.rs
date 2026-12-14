@@ -233,9 +233,10 @@ fn test_runs_never_write_to_the_users_home() {
         .find(|(name, _)| *name == "HOME")
         .and_then(|(_, value)| *value)
         .expect("HOME is set");
-    assert!(home
-        .to_string_lossy()
-        .starts_with(&*std::env::temp_dir().to_string_lossy()));
+    assert!(
+        home.to_string_lossy()
+            .starts_with(&*std::env::temp_dir().to_string_lossy())
+    );
     assert!(envs.contains(&(std::ffi::OsStr::new("S3M_HOME"), None)));
 
     // Every test that starts the binary itself sets its home, `S3M_HOME` included:
