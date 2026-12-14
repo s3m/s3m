@@ -46,11 +46,11 @@ fn assert_presigned_destination_is_redacted(header: &str, body: &str) {
         .output()
         .unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{stderr}");
     assert_no_destination_credentials(&stderr);
+    assert!(!output.status.success(), "a redirect must fail");
     assert!(
         stderr.contains("https://127.0.0.1:12345/target"),
-        "{stderr}"
+        "a redirect must name the safe destination"
     );
     request.assert();
 }
@@ -175,11 +175,11 @@ fn redirects_preserve_the_cached_upload_when_verification_head_redirects() {
         .create();
     let redirected = upload(&server);
     let stderr = String::from_utf8_lossy(&redirected.stderr);
+    assert_no_destination_credentials(&stderr);
     assert!(
         !redirected.status.success() && stderr.contains("307") && stderr.contains("Redirect:"),
-        "the cached upload's verification HEAD must report its 307 without re-uploading: {stderr}"
+        "the cached upload's verification HEAD must report its 307 without re-uploading"
     );
-    assert_no_destination_credentials(&stderr);
     redirect.assert();
     redirect.remove();
 
@@ -204,11 +204,11 @@ fn assert_command_rejects_redirect(server: &mut Server, path: &str, code: &str, 
     let home = tempfile::tempdir().unwrap();
     let output = command(server, &home).args(args).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_no_destination_credentials(&stderr);
     assert!(
         !output.status.success() && stderr.contains("307") && stderr.contains("Redirect:"),
-        "{args:?} must report the 307 redirect and exit nonzero: {stderr}"
+        "{args:?} must report the 307 redirect and exit nonzero"
     );
-    assert_no_destination_credentials(&stderr);
     request.assert();
 }
 
@@ -256,10 +256,11 @@ fn redirect_part(pipe: bool) {
             .unwrap()
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success(), "{stderr}");
+    assert_no_destination_credentials(&stderr);
+    assert!(!output.status.success(), "a redirected part must fail");
     assert!(
         stderr.contains("307") && stderr.contains("TemporaryRedirect"),
-        "{stderr}"
+        "a redirected part must report the 307"
     );
     part.assert();
     start.assert();

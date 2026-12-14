@@ -108,7 +108,7 @@ pub struct Host {
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Host")
-            .field("endpoint", &self.endpoint)
+            .field("endpoint", &debug_endpoint(self.endpoint.as_deref()))
             .field("region", &self.region)
             .field(
                 "access_key",
@@ -120,6 +120,43 @@ impl std::fmt::Debug for Host {
             .field("enc_key", &self.enc_key)
             .field("compress", &self.compress)
             .finish()
+    }
+}
+
+/// `-vv` prints `Host` and ends up in bug reports. Drop userinfo, query and fragment.
+fn debug_endpoint(raw: Option<&str>) -> Option<String> {
+    let raw = raw?;
+    if !raw.contains(['@', '?', '#']) {
+        return Some(raw.to_string());
+    }
+    let had_scheme = raw.split_once("://").is_some();
+    let candidate = if had_scheme {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let Ok(url) = url::Url::parse(&candidate) else {
+        return Some(String::from("<redacted>"));
+    };
+    let Some(host) = url.host_str() else {
+        return Some(String::from("<redacted>"));
+    };
+    let mut shown = if had_scheme {
+        format!("{}://{host}", url.scheme())
+    } else {
+        host.to_string()
+    };
+    if let Some(port) = url.port() {
+        shown = format!("{shown}:{port}");
+    }
+    let path = url.path();
+    if path != "/" {
+        shown.push_str(path);
+    }
+    if shown.is_empty() || shown.contains(['@', '?', '#']) {
+        Some(String::from("<redacted>"))
+    } else {
+        Some(shown)
     }
 }
 

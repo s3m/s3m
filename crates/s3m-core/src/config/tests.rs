@@ -505,6 +505,27 @@ fn test_parse_monitor_age_text_invalid_unit() {
 }
 
 #[test]
+fn debug_of_a_host_omits_endpoint_credentials() {
+    let mut tmp_file = NamedTempFile::new().unwrap();
+    tmp_file
+        .write_all(
+            b"---\nhosts:\n  s3:\n    endpoint: https://operator:s3cret@minio.example:9000/base?token=s3cret#frag\n    secret_key: other\n",
+        )
+        .unwrap();
+    let config = Config::new(tmp_file.into_temp_path()).unwrap();
+    let shown = format!("{:?}", config.get_host("s3").unwrap());
+    assert!(
+        !shown.contains("s3cret"),
+        "debug printed an endpoint credential"
+    );
+    assert!(
+        !shown.contains("operator"),
+        "debug printed endpoint userinfo"
+    );
+    assert!(shown.contains("minio.example:9000"));
+}
+
+#[test]
 fn test_config_get_compress() {
     let mut tmp_file = NamedTempFile::new().unwrap();
     tmp_file.write_all(CONF_COMPRESS.as_bytes()).unwrap();

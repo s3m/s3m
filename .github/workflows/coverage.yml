@@ -16,9 +16,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      # Coveralls authenticates as GITHUB_TOKEN and can post a check.
-      checks: write
-      statuses: write
     steps:
       - uses: actions/checkout@v7
         with:
