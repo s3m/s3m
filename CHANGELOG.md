@@ -1,3 +1,6 @@
+## 0.28.0 Unreleased
+* **Dependencies**. Direct crates are at their latest published releases, including `serde-saphyr` 3.1, `windows-sys` 0.101, `aws-lc-rs` 1.20, `testcontainers` 0.29, `hyper-util` 0.1.22 and `rand` 0.10.5. Config parsing is unchanged. `generic-array` 0.14.9 and `matchit` 0.8.6 need a newer compiler than Rust 1.100.1, so they stay.
+
 ## 0.27.0 🔖 (2026-12-10)
 * **Release tooling checks changelog notes and publishing state before creating a tag.** A bump updates the tracked changelog when present. GitHub uses that version’s notes, or commit subjects when there is no changelog. `just release` resumes an existing run for the same commit and checks the draft assets and both crate checksums before publishing.
 * **An upload retired in a 0.24.0 state is asked about again once the route has a newer state (issue #128)**. `put` asked again about an upload retired in a 0.24.0 state (#117) only while the route had no state of its own; once a run made one, the upload was not asked about again and stayed open. The retired uploads of the route now go to its own state when that state is opened. A state of the route that holds nothing takes none of them, so that it never hides an upload saved in the pre-v2 state (#123).

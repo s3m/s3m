@@ -48,24 +48,24 @@ http = "1"
 http-body = "1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "tls12"] }
-hyper-util = { version = "0.1.21", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
+hyper-util = { version = "0.1.22", features = ["client-legacy", "client-proxy", "http1", "tokio"] }
 indicatif = { version = "0.18", optional = true }
 jiff = { version = "1.1", default-features = false, features = ["std"] }
 log = "0.4"
 md5 = "0.8"
 percent-encoding = "2.3"
 quick-xml = { version = "0.42", features = ["serialize", "overlapped-lists"] }
-rand = { version = "0.10.4", optional = true }
+rand = { version = "0.10.5", optional = true }
 # The crypto library of the TLS stack (rustls' default provider): digests and
 # HMACs come from it too, so one is built.
-aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
+aws-lc-rs = { version = "1.20", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls"] }
 rkyv = { version = "0.8", features = ["bytecheck"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs"] }
 rustls-platform-verifier = "0.7"
 secrecy = { version = "0.10.3", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
-serde-saphyr = { version = "2.2", default-features = false, features = ["deserialize", "serialize"] }
+serde-saphyr = { version = "3.1", default-features = false, features = ["deserialize", "serialize"] }
 serde_path_to_error = "0.1"
 sled = { version = "0.34", optional = true }
 socket2 = "0.6"
@@ -90,7 +90,7 @@ zstd = { version = "0.14", optional = true }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
+windows-sys = { version = "0.101", features = ["Win32_Networking_WinSock", "Win32_System_IO"] }
 
 [dev-dependencies]
 tempfile = "3"
