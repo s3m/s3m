@@ -222,6 +222,52 @@ fn test_show_prints_custom_endpoints_without_credentials() {
     assert!(!stdout.contains("AKID"), "show printed an access key");
 }
 
+#[test]
+fn verbose_show_omits_endpoint_credentials() {
+    let home = tempdir().unwrap();
+    let config = home.path().join("hosts.yml");
+    fs::write(
+        &config,
+        "---\nhosts:\n  safe:\n    endpoint: https://safe.example:9000/base\n    secret_key: other-secret\n  userinfo:\n    endpoint: https://vv-user:p%40ss@locked.example:9443/data\n    secret_key: other-secret\n  plus:\n    endpoint: https://vv-user2:p%2Bass@plus.example:9000/data\n    secret_key: other-secret\n  pathkey:\n    endpoint: https://files.example/vv%2Bpath\n    secret_key: vv+path\n  badregion:\n    region: https://region-user:region-pass@region.example/hide?token=region-token\n    secret_key: other-secret\n",
+    )
+    .unwrap();
+
+    let output = run_with_home(
+        home.path(),
+        &["-vv", "--config", config.to_str().unwrap(), "show"],
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let combined = format!("{stdout}{stderr}");
+
+    assert_eq!(output.status.code(), Some(0), "verbose show failed");
+    for secret in [
+        "vv-user",
+        "vv-user2",
+        "p%40ss",
+        "p@ss",
+        "p%2Bass",
+        "p+ass",
+        "vv%2Bpath",
+        "vv+path",
+        "region-user",
+        "region-pass",
+        "region-token",
+        "other-secret",
+    ] {
+        assert!(
+            !combined.contains(secret),
+            "verbose show printed an endpoint credential"
+        );
+    }
+    assert!(combined.contains("safe.example:9000"));
+    assert!(combined.contains("/base"));
+    assert!(combined.contains("locked.example:9443"));
+    assert!(combined.contains("/data"));
+    assert!(stdout.contains("badregion"));
+    assert!(stdout.contains("safe"));
+}
+
 /// A run of the binary from a test gets a home of its own: the states and the
 /// configuration it writes never go to the user's `~/.config/s3m` (#125).
 #[test]

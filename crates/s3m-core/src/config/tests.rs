@@ -526,6 +526,30 @@ fn debug_of_a_host_omits_endpoint_credentials() {
 }
 
 #[test]
+fn debug_of_a_host_omits_percent_encoded_secrets_and_a_credential_region() {
+    let mut tmp_file = NamedTempFile::new().unwrap();
+    tmp_file
+        .write_all(
+            b"---\nhosts:\n  path:\n    endpoint: https://files.example/vv%2Bpath\n    secret_key: vv+path\n  region:\n    region: https://region-user:region-pass@region.example/hide?token=region-token\n    secret_key: other\n",
+        )
+        .unwrap();
+    let config = Config::new(tmp_file.into_temp_path()).unwrap();
+    let path = format!("{:?}", config.get_host("path").unwrap());
+    assert!(
+        !path.contains("vv%2Bpath") && !path.contains("vv+path"),
+        "debug printed a percent-encoded path secret"
+    );
+    assert!(path.contains("files.example"));
+    let region = format!("{:?}", config.get_host("region").unwrap());
+    assert!(
+        !region.contains("region-user")
+            && !region.contains("region-pass")
+            && !region.contains("region-token"),
+        "debug printed a credential pasted into region"
+    );
+}
+
+#[test]
 fn test_config_get_compress() {
     let mut tmp_file = NamedTempFile::new().unwrap();
     tmp_file.write_all(CONF_COMPRESS.as_bytes()).unwrap();

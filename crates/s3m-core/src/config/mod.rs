@@ -5,11 +5,12 @@
 
 use crate::s3::{Credentials, Region};
 use anyhow::{Context, Result, bail};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Deserializer};
 use std::{
     collections::BTreeMap,
     ffi::OsString,
+    fmt::Write as _,
     fs::File,
     path::{Path, PathBuf},
 };
@@ -108,8 +109,8 @@ pub struct Host {
 impl std::fmt::Debug for Host {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Host")
-            .field("endpoint", &debug_endpoint(self.endpoint.as_deref()))
-            .field("region", &self.region)
+            .field("endpoint", &shown_endpoint(self))
+            .field("region", &shown_region(self))
             .field(
                 "access_key",
                 &crate::s3::credentials::masked_access_key(&self.access_key),
@@ -158,6 +159,86 @@ fn debug_endpoint(raw: Option<&str>) -> Option<String> {
     } else {
         Some(shown)
     }
+}
+
+/// Host, port and path, unless the path carries a configured key. Then host and port only.
+fn shown_endpoint(host: &Host) -> Option<String> {
+    let raw = host.endpoint.as_deref()?;
+    let shown = debug_endpoint(Some(raw))?;
+    if text_exposes_key(raw, host) || text_exposes_key(&shown, host) {
+        return Some(authority_only(raw));
+    }
+    Some(shown)
+}
+
+/// A region is a name. A pasted URL with userinfo, a query or a fragment is not printed.
+fn shown_region(host: &Host) -> Option<String> {
+    let region = host.region.as_deref()?;
+    if region.contains(['@', '?', '#']) || text_exposes_key(region, host) {
+        return Some(String::from("<redacted>"));
+    }
+    Some(region.to_string())
+}
+
+fn authority_only(raw: &str) -> String {
+    let had_scheme = raw.contains("://");
+    let candidate = if had_scheme {
+        raw.to_string()
+    } else {
+        format!("https://{raw}")
+    };
+    let Ok(url) = url::Url::parse(&candidate) else {
+        return String::from("<redacted>");
+    };
+    let Some(host) = url.host_str() else {
+        return String::from("<redacted>");
+    };
+    let mut shown = if had_scheme {
+        format!("{}://{host}", url.scheme())
+    } else {
+        host.to_string()
+    };
+    if let Some(port) = url.port() {
+        shown = format!("{shown}:{port}");
+    }
+    if shown.is_empty() || shown.contains(['@', '?', '#']) {
+        String::from("<redacted>")
+    } else {
+        shown
+    }
+}
+
+fn text_exposes_key(text: &str, host: &Host) -> bool {
+    secret_in(text, &host.access_key)
+        || secret_in(text, host.secret_key.expose_secret())
+        || host
+            .enc_key
+            .as_ref()
+            .is_some_and(|key| secret_in(text, key.expose_secret()))
+}
+
+fn secret_in(text: &str, secret: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
+    if text.contains(secret) {
+        return true;
+    }
+    let encoded = percent_encode_secret(secret);
+    text.to_ascii_lowercase()
+        .contains(&encoded.to_ascii_lowercase())
+}
+
+fn percent_encode_secret(secret: &str) -> String {
+    let mut out = String::new();
+    for byte in secret.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 impl Config {

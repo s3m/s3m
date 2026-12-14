@@ -13,6 +13,7 @@ use clap::ArgMatches;
 use colored::Colorize;
 use secrecy::{ExposeSecret, SecretString};
 use std::{
+    fmt::Write as _,
     path::{Path, PathBuf},
     process::exit,
 };
@@ -144,9 +145,30 @@ fn print_hosts(config: &Config) {
 fn place_contains_key(place: &str, host: &Host) -> bool {
     let secret = host.secret_key.expose_secret();
     let enc = host.enc_key.as_ref().map(ExposeSecret::expose_secret);
-    (!host.access_key.is_empty() && place.contains(&host.access_key))
-        || (!secret.is_empty() && place.contains(secret))
-        || enc.is_some_and(|key| !key.is_empty() && place.contains(key))
+    secret_in_place(place, &host.access_key)
+        || secret_in_place(place, secret)
+        || enc.is_some_and(|key| secret_in_place(place, key))
+}
+
+/// A path may store the key as `%2B` rather than `+`. Either form hides the place.
+fn secret_in_place(place: &str, secret: &str) -> bool {
+    if secret.is_empty() {
+        return false;
+    }
+    if place.contains(secret) {
+        return true;
+    }
+    let mut encoded = String::new();
+    for byte in secret.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    place
+        .to_ascii_lowercase()
+        .contains(&encoded.to_ascii_lowercase())
 }
 
 /// Where a host points, for `s3m show`. An endpoint names a custom provider.
@@ -159,6 +181,8 @@ fn host_place(endpoint: Option<&str>, region: Option<&str>) -> Option<String> {
     region
         .map(str::trim)
         .filter(|value| !value.is_empty() && !value.chars().any(char::is_control))
+        // A region is a name. A pasted URL can carry userinfo, a query or a fragment.
+        .filter(|value| !value.contains(['@', '?', '#']))
         .map(|region| format!("AWS - {region}"))
 }
 
@@ -482,6 +506,10 @@ hosts:
             Some("https://rustfs.example.com")
         );
         assert_eq!(host_place(None, None), None);
+        assert_eq!(
+            host_place(None, Some("https://user:pass@evil.example/hide?token=x"),),
+            None
+        );
         assert_eq!(
             host_place(Some("   "), Some("us-east-1")).as_deref(),
             Some("AWS - us-east-1")
