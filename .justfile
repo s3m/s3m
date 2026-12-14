@@ -139,7 +139,7 @@ bump-minor:
 bump-major:
     @bash scripts/bump-version.sh major
 
-# Release develop: start the release workflow, follow it, then fast-forward main
+# Release develop: dispatch, follow, or resume the release, then fast-forward main
 release:
     @bash .github/scripts/release-develop.sh
 

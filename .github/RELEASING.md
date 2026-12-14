@@ -80,10 +80,11 @@ use the same GitHub repository for the fetch and push URLs of `origin`.
    just release
    ```
 
-   The recipe verifies the develop gate and dispatches the workflow with the
-   expected SHA. If a Release run for that SHA already succeeded or is under
-   way, the recipe uses that run. After it succeeds, the recipe rechecks the
-   develop gate and fast-forwards `main` to the released commit.
+   The recipe verifies the develop gate and checks for a Release run for that
+   SHA. It reuses a successful run, follows an active run, or retries the
+   failed jobs of an existing run once. It dispatches a new run when there is
+   no applicable run or version tag. After it succeeds, the recipe rechecks
+   the develop gate and fast-forwards `main` to the released commit.
 
    The workflow uses the release version's `CHANGELOG.md` entry as the
    GitHub release notes and stops before building if the entry is missing,
@@ -119,10 +120,14 @@ flowchart TD
 
 ## When something fails
 
-Fix the cause and use **Re-run failed jobs** on the original run. The retry
-keeps the resolved Rust version and can replace a draft owned by that run.
-It verifies an already published release and checks the checksum of any
-crate that crates.io already holds.
+Fix the cause, then run `just release` again. It checks for a Release run of
+the current `develop` SHA: a run under way is followed, and a completed
+failure is retried once on that same run. The retry keeps the resolved Rust
+version and can replace a draft owned by that run. It verifies an already
+published release and checks the checksum of any crate that crates.io already
+holds. For a published version, the recipe uses the publishing run recorded
+in the release notes. If it cannot match that run to the same commit, check
+the original run on GitHub.
 
 - **Bump failed before the signed commit was promoted.** Correct the reported
   problem on `sandbox` and rerun the same bump.
@@ -131,24 +136,29 @@ crate that crates.io already holds.
 - **Dispatch returned no run ID or the terminal disconnected.** Check Actions
   for the candidate SHA, then run `just release` again to follow it or finish
   moving `main`.
-- **Before the tag exists**, rerun failed jobs or fix the code on `sandbox`,
-  get CI green, advance `develop`, and run `just release` again. If an earlier
-  run left a draft for that version, confirm it has stopped and remove the
-  draft after verifying it is still unpublished.
-- **After the tag exists** the release is public. Later jobs (the check of the published
-  release, crates.io, PackageCloud) are fixed by re-running.
-- **crates.io after the tag.** If only `s3m-core` was published, rerun the
-  **Publish to crates.io** job. It verifies `s3m-core` before publishing
-  `s3m` and checks both checksums against the release archives.
-- **Container image:** re-run the `Container image` job. An `X.Y.Z` image that is
-  already in the registry is not rebuilt: the job checks that it holds the released
-  binaries, attests it again and moves `X.Y`, `X` and `latest` to it.
+- **Before the tag exists**, run `just release` again to retry the failed
+  jobs, or fix the code on `sandbox`, get CI green, advance `develop`, and
+  run `just release`. If an earlier run left a draft for that version,
+  confirm it has stopped and remove the draft after verifying it is still
+  unpublished.
+- **After the tag exists** the release is public. Later jobs (the check of
+  the published release, crates.io, PackageCloud) are finished by running
+  `just release` again: it retries the publishing run's failed jobs.
+- **crates.io after the tag.** If only `s3m-core` was published, the retried
+  **Publish to crates.io** job verifies `s3m-core` before publishing `s3m`
+  and checks both checksums against the release archives.
+- **Container image:** the retried `Container image` job does not rebuild an
+  `X.Y.Z` image that is already in the registry. It checks that the image
+  holds the released binaries, attests it again and moves `X.Y`, `X` and
+  `latest` to it.
 - **PackageCloud** keeps `continue-on-error: true`, so an outage leaves the run green.
   Open the job's log after each release to see that the packages were pushed.
 - **If `just release` stopped before moving `main`**, run it again while
-  `develop` points to the released SHA. To promote manually, verify that the
-  successful Release run, the public tag, and `develop`'s **CI OK** all match
-  that SHA before running `git push origin <released-sha>:refs/heads/main`.
+  `develop` points to the released SHA. A run under way is followed, a failed
+  run is retried, and a run that already succeeded only rechecks CI and
+  fast-forwards `main`. To promote manually, verify that the successful
+  Release run, the public tag, and `develop`'s **CI OK** all match that SHA
+  before running `git push origin <released-sha>:refs/heads/main`.
 - **The guard refuses** a skipped or already tagged version, a mismatched
   `s3m-core` requirement, missing notes in a tracked changelog, a candidate
   missing commits from `main`, or a SHA without a passing `develop` CI gate.

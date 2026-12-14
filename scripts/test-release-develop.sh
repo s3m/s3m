@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Exercise `just release` against a stand-in for GitHub: a run that cannot be
-# read yet, a run that is already under way or over, and a run that fails.
+# read yet, reuse of a run, and recovery after failed jobs.
 set -euo pipefail
 root=$(git rev-parse --show-toplevel)
 real_git=$(command -v git)
@@ -28,6 +28,7 @@ printf '#!/bin/sh\nexit 0\n' > "$temp/bin/sleep"
 #   outcome    the conclusion the followed run ends with
 #   says       what the watch reports, when it differs from the outcome
 #   release    the published release of the tag, when there is one
+#   stale      how many reads after a retry still report the previous attempt
 # Like gh, it prints the body of an error and exits with 1.
 cat > "$temp/bin/gh" <<'STUB'
 #!/usr/bin/env bash
@@ -69,6 +70,9 @@ case "$*" in
         [[ -f "$GH_STATE/release" ]] || not_found
         jq -r "$filter" "$GH_STATE/release"
         ;;
+    "run rerun "*)
+        echo "$*" >> "$GH_STATE/reruns"
+        ;;
     "run watch "*)
         if take lost; then
             echo "failed to get run: HTTP 404: Not Found" >&2
@@ -83,10 +87,18 @@ case "$*" in
         else
             ! take blind || not_found
         fi
+        attempt=1
+        if [[ -s "$GH_STATE/reruns" ]]; then
+            if take stale; then
+                jq -r "$filter" <<<'{"run_attempt": 1, "status": "completed", "conclusion": "failure"}'
+                exit 0
+            fi
+            attempt=2
+        fi
         if [[ -f "$GH_STATE/over" ]]; then
-            run="{\"status\": \"completed\", \"conclusion\": \"$(cat "$GH_STATE/over")\"}"
+            run="{\"run_attempt\": $attempt, \"status\": \"completed\", \"conclusion\": \"$(cat "$GH_STATE/over")\"}"
         else
-            run='{"status": "in_progress", "conclusion": null}'
+            run="{\"run_attempt\": $attempt, \"status\": \"in_progress\", \"conclusion\": null}"
         fi
         [[ -n "$silent" ]] || jq -r "$filter" <<<"$run"
         ;;
@@ -95,11 +107,11 @@ esac
 STUB
 chmod +x "$temp/bin/git" "$temp/bin/sleep" "$temp/bin/gh"
 
-# release CASE RUNS UNREAD LOST BLIND OUTCOME [SAYS] [TAG] [PUBLISHER]: run the
-# command in a fresh fixture.
+# release CASE RUNS UNREAD LOST BLIND OUTCOME [SAYS] [TAG] [PUBLISHER] [PUBLISHED_SHA]
+# [STALE]: run the command in a fresh fixture.
 release() {
     local name=$1 listed=$2 unread=$3 lost=$4 blind=$5 outcome=$6 says=${7:-$6} tag=${8:-} publisher=${9:-}
-    local published=${10:-}
+    local published=${10:-} stale=${11:-0}
     repo="$temp/$name"
     export GH_STATE="$temp/$name.state"
     mkdir "$GH_STATE"
@@ -127,7 +139,9 @@ STUB
     echo "$unread" > "$GH_STATE/unread"
     echo "$lost" > "$GH_STATE/lost"
     echo "$outcome" > "$GH_STATE/outcome"
+    echo "$stale" > "$GH_STATE/stale"
     : > "$GH_STATE/dispatches"
+    : > "$GH_STATE/reruns"
     log="$temp/$name.log"
     status=0
     PATH="$temp/bin:$PATH" bash .github/scripts/release-develop.sh >"$log" 2>&1 || status=$?
@@ -151,7 +165,7 @@ none='{"workflow_runs": []}'
 run() { printf '{"workflow_runs": [%s]}' "$1"; }
 # entry ID SHA STATUS CONCLUSION [BRANCH]
 entry() {
-    printf '{"id": %s, "head_sha": "%s", "status": "%s", "conclusion": %s, "head_branch": "%s"}' \
+    printf '{"id": %s, "head_sha": "%s", "status": "%s", "conclusion": %s, "head_branch": "%s", "run_attempt": 1}' \
         "$1" "$2" "$3" "$4" "${5:-develop}"
 }
 other=0000000000000000000000000000000000000000
@@ -185,18 +199,32 @@ expect "a run that already succeeded only moves main" 0 0 0 moved
 release other "$(run "$(entry 4 SHA completed '"cancelled"'), $(entry 6 $other completed '"success"'), $(entry 8 SHA completed '"success"' sandbox), $(entry 9 SHA queued null sandbox)")" 0 0 0 success
 expect "a failure, another commit and another branch do not stand in for this release" 0 1 1 moved
 
-release published "$(run "$(entry 4 SHA completed '"failure"'), $(entry 6 SHA completed '"failure"')")" 0 0 0 success success 1.2.3 4
-expect "a published release whose run failed is not dispatched again" 1 0 0 kept
-grep -q "Tag 1.2.3 is already at $sha" "$log"
-grep -q "actions/runs/4)" "$log"
+release retry "$(run "$(entry 6 SHA completed '"failure"'), $(entry 4 SHA completed '"failure"')")" \
+    0 0 0 success success "" "" "" 2
+expect "an untagged failure retries the original run and waits for its new attempt" 0 0 3 moved
+[[ "$(cat "$GH_STATE/reruns")" == "run rerun 4 --repo github.com/example/fixture --failed" ]]
+
+release retry_fails "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 failure
+expect "a failed retry stops after one attempt and keeps main" 1 0 1 kept
+[[ "$(wc -l < "$GH_STATE/reruns")" -eq 1 ]]
+
+release published "$(run "$(entry 4 SHA completed '"failure"'), $(entry 6 SHA completed '"failure"')")" \
+    0 0 0 success success 1.2.3 6
+expect "a published release resumes the run that owns it" 0 0 1 moved
+[[ "$(cat "$GH_STATE/reruns")" == "run rerun 6 --repo github.com/example/fixture --failed" ]]
 
 release unnamed "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 success success 1.2.3
 expect "a published release that names no run is not dispatched again either" 1 0 0 kept
-grep -q "the run that published it, then" "$log"
+[[ ! -s "$GH_STATE/reruns" ]]
 
 release elsewhere "$(run "$(entry 4 SHA completed '"failure"')")" 0 0 0 success success 1.2.3 22 "$other"
 expect "a release that names a run of another commit is not taken at its word" 1 0 0 kept
-grep -q "the run that published it, then" "$log"
+[[ ! -s "$GH_STATE/reruns" ]]
+
+release unlisted_publisher "$(run "$(entry 4 SHA completed '"failure"'), $(entry 6 $other completed '"failure"')")" \
+    0 0 0 success success 1.2.3 6
+expect "the publishing run must be listed for the same develop commit" 1 0 0 kept
+[[ ! -s "$GH_STATE/reruns" ]]
 
 release marked "$none" 0 0 0 success success milestone
 expect "a tag that is not a version does not stand in for a release" 0 1 1 moved
