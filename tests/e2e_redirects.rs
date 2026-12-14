@@ -56,17 +56,16 @@ fn assert_presigned_destination_is_redacted(header: &str, body: &str) {
 }
 
 fn assert_no_destination_credentials(stderr: &str) {
-    for secret in [
-        "redirect-user",
-        "redirect-password",
-        "X-Amz-Signature",
-        "fake-signature",
-        "private-fragment",
+    // Name what leaked, never the value: a failure message is logged by the
+    // runner, and the raw stderr is the leak this check exists to catch.
+    for (what, value) in [
+        ("the redirect user", "redirect-user"),
+        ("the redirect password", "redirect-password"),
+        ("a signature parameter", "X-Amz-Signature"),
+        ("a signature value", "fake-signature"),
+        ("a private fragment", "private-fragment"),
     ] {
-        assert!(
-            !stderr.contains(secret),
-            "redirect leaked {secret}: {stderr}"
-        );
+        assert!(!stderr.contains(value), "redirect leaked {what}");
     }
 }
 

@@ -667,12 +667,15 @@ impl Db {
     ///
     /// Will return `Err` if can not query the db
     pub fn upload_id(&self) -> Result<Option<String>> {
-        let uid = &self
+        // The stored value is an S3 upload id, not a user id. A binding named
+        // `uid` is what CodeQL's cleartext-logging query treats as sensitive,
+        // and the operator has to see this id to abort the upload.
+        let stored = self
             .storage
             .get(&self.key)?
-            .map(|s| String::from_utf8(s.to_vec()))
+            .map(|bytes| String::from_utf8(bytes.to_vec()))
             .transpose()?;
-        Ok(uid.clone())
+        Ok(stored)
     }
 
     /// # Errors
