@@ -1,4 +1,4 @@
-## 0.28.0 Unreleased
+## 0.28.0 🎄 (2026-12-14)
 * **`-vv show` does not print a credential pasted into `region`, or a key hidden in an endpoint path**. A percent-encoded key (`%2B`, `%40`) is treated as the key. A region that contains userinfo, a query or a fragment is not shown.
 * **`-vv` no longer prints credentials embedded in an endpoint**. A host endpoint with userinfo, a query or a fragment was included in the debug listing. The listing now keeps the host, port and path only.
 * **`s3m show` prints each host's endpoint (issue #129)**. The host list named the config key and nothing else, so two custom providers could not be told apart. A host with an endpoint is shown with that endpoint, without userinfo, query or fragment. A host with only a region is shown as `AWS - <region>`. Names are padded to the longest name plus two spaces, so every endpoint starts in the same column.
