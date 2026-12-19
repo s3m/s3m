@@ -107,6 +107,10 @@ pub use self::createbucket::CreateBucket;
 mod deletebucket;
 pub use self::deletebucket::DeleteBucket;
 
+// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetBucketVersioning.html>
+mod getbucketversioning;
+pub use self::getbucketversioning::GetBucketVersioning;
+
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_GetObjectLockConfiguration.html>
 mod getobjectlockconfiguration;
 pub use self::getobjectlockconfiguration::GetObjectLockConfiguration;

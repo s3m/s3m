@@ -188,7 +188,26 @@ opts.object_lock = Some(ObjectLock {
 To manage Object Lock after upload, the crate exposes `Get`/`PutObjectLockConfiguration`
 (bucket default retention), `Get`/`PutObjectRetention`, and `Get`/`PutObjectLegalHold`
 under `s3m_core::s3::actions`, returning `ObjectLockConfiguration` / `ObjectRetention`
-/ `ObjectLegalHold` from `s3m_core::s3::responses`.
+/ `ObjectLegalHold` from `s3m_core::s3::responses`. `GetBucketVersioning` reads
+whether the bucket keeps earlier versions (`VersioningStatus::Enabled`,
+`Suspended`, or `None` when versioning was never set) and its `MfaDelete`. The response reader accepts only the following XML:
+
+- Strict UTF-8, optionally starting with one BOM. An optional XML declaration
+  comes first: `version` (`1.` followed by digits), optionally `encoding`
+  (UTF-8, case-insensitive), then optionally `standalone` (`yes` or `no`).
+  Values use single or double quotes; attributes are separated by XML whitespace.
+- One unprefixed `VersioningConfiguration`, with no attribute or just the
+  literal `xmlns="http://s3.amazonaws.com/doc/2006-03-01/"`. Only space, tab,
+  CR and LF may surround or separate tags. A self-closing or whitespace-only
+  root means never set.
+- Only `Status` (`Enabled` or `Suspended`) and `MfaDelete` (`Enabled` or
+  `Disabled`), each optional and at most once, in either order. Neither has a
+  prefix or attributes. Each value must be literal text, with nothing around
+  it. `MfaDelete` alone leaves `status` unset.
+
+Everything else is an error: comments, processing instructions, DOCTYPE, CDATA,
+references, other text, trailing content, a second root or truncation. A future
+AWS field will fail the read until s3m recognizes it.
 
 ## Compatibility notes
 

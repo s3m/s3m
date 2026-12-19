@@ -53,7 +53,21 @@ impl From<BodyError> for Error {
 /// `charset` of a `Content-Type` is not followed). The limit counts the bytes
 /// read: each byte that is not UTF-8 becomes U+FFFD, three bytes, so the text
 /// of such an answer can be up to three times as long.
-pub(crate) async fn text_within(mut response: Response, limit: usize) -> Result<String, BodyError> {
+pub(crate) async fn text_within(response: Response, limit: usize) -> Result<String, BodyError> {
+    let bytes = bytes_within(response, limit).await?;
+    Ok(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
+/// Read the body of `response` as bytes, refusing one longer than `limit`
+/// bytes: before reading when its `Content-Length` says so, otherwise once
+/// the bytes read pass it. For an answer whose reader decodes it itself.
+pub(crate) async fn bytes_within(
+    mut response: Response,
+    limit: usize,
+) -> Result<Vec<u8>, BodyError> {
     let declared = response.content_length();
     if declared.is_some_and(|len| usize::try_from(len).map_or(true, |len| len > limit)) {
         return Err(BodyError::TooLong { limit });
@@ -75,10 +89,7 @@ pub(crate) async fn text_within(mut response: Response, limit: usize) -> Result<
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(match String::from_utf8(bytes) {
-        Ok(text) => text,
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
-    })
+    Ok(bytes)
 }
 
 #[cfg(test)]

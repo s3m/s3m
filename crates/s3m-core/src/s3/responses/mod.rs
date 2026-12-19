@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 mod element;
 pub use element::Element;
 
+mod versioning;
+pub use versioning::{MfaDelete, VersioningConfiguration, VersioningStatus};
+
 /// # Errors
 ///
 /// Will return `Err` if can't deserialize
