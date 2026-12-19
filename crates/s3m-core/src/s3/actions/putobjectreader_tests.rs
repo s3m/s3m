@@ -1,8 +1,9 @@
 use super::PutObjectReader;
-use crate::s3::{Credentials, Region, RequestOptions, S3};
+use crate::s3::{Credentials, Region, RequestOptions, S3, actions::Action};
 use anyhow::{Result, ensure};
+use base64ct::{Base64, Encoding};
 use secrecy::SecretString;
-use std::{fmt::Write as _, io::Cursor};
+use std::{collections::BTreeMap, fmt::Write as _, io::Cursor};
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 
 fn loopback_s3(endpoint: String) -> S3 {
@@ -65,12 +66,155 @@ async fn sends_the_body_once_signed_with_the_given_length_and_digest() -> Result
     Ok(())
 }
 
+/// The headers `action` is signed with, without the date and the
+/// authorization, and the names it signs (`SignedHeaders`).
+fn signed(
+    action: &impl Action,
+    s3: &S3,
+    digest: &[u8; 32],
+    length: usize,
+) -> Result<(BTreeMap<String, String>, String)> {
+    let (_, mut headers) = action.sign(s3, digest, None, Some(length))?;
+    let authorization = headers.remove("authorization").unwrap_or_default();
+    headers.remove("x-amz-date");
+    let names = authorization
+        .split("SignedHeaders=")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .unwrap_or_default()
+        .to_string();
+    Ok((headers, names))
+}
+
+/// Without the opt-in, a signed upload is what it was before it: no checksum,
+/// no algorithm, the same signed names (#130).
+#[test]
+fn a_plain_signed_upload_is_unchanged() -> Result<()> {
+    let s3 = loopback_s3("http://127.0.0.1:9".to_string());
+    let digest = sha256(b"abc");
+    let (headers, names) = signed(
+        &PutObjectReader::new("key", Cursor::new(Vec::new()), 3, digest),
+        &s3,
+        &digest,
+        3,
+    )?;
+    ensure!(
+        names == "content-length;host;user-agent;x-amz-content-sha256;x-amz-date",
+        "{names}"
+    );
+    ensure!(
+        headers.keys().map(String::as_str).collect::<Vec<_>>()
+            == [
+                "content-length",
+                "host",
+                "user-agent",
+                "x-amz-content-sha256"
+            ],
+        "{headers:?}"
+    );
+    ensure!(headers.get("x-amz-content-sha256") == Some(&hex(&digest)));
+    Ok(())
+}
+
+/// An upload without the options prints what it printed before they existed;
+/// with the checksum, the option shows (#130).
+#[test]
+fn the_debug_output_shows_the_checksum_only_when_set() -> Result<()> {
+    let new = || PutObjectReader::new("key", Cursor::new(Vec::new()), 3, [0; 32]);
+    let plain = format!("{:?}", new());
+    ensure!(
+        plain == r#"PutObjectReader { key: "key", length: 3, if_none_match: false, .. }"#,
+        "{plain}"
+    );
+    let checked = format!("{:?}", new().checksum_sha256());
+    ensure!(
+        checked
+            == r#"PutObjectReader { key: "key", length: 3, if_none_match: false, checksum_sha256: true, .. }"#,
+        "{checked}"
+    );
+    Ok(())
+}
+
+/// Asking for the checksum again keeps the one computed: the base64 is
+/// computed once. A new one would be another allocation, made while the old
+/// one is still held, so at another address (#130).
+#[test]
+fn the_checksum_is_computed_once() -> Result<()> {
+    let digest = sha256(b"abc");
+    let action = PutObjectReader::new("key", Cursor::new(Vec::new()), 3, digest).checksum_sha256();
+    let first = action.checksum.as_deref().map(str::as_ptr);
+    let action = action.checksum_sha256();
+    ensure!(action.checksum.as_deref().map(str::as_ptr) == first);
+    ensure!(action.checksum.as_deref() == Some(Base64::encode_string(&digest).as_str()));
+    Ok(())
+}
+
+/// With `checksum_sha256`, the digest goes as `x-amz-checksum-sha256` in
+/// base64, with the algorithm named, both signed; `x-amz-content-sha256`
+/// stays (#130).
+#[tokio::test]
+async fn a_signed_upload_sends_the_checksum_asked_for() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let bytes = body(1000);
+    let digest = sha256(&bytes);
+    let put = server
+        .mock("PUT", "/bucket/key")
+        .match_header(
+            "x-amz-checksum-sha256",
+            Base64::encode_string(&digest).as_str(),
+        )
+        .match_header("x-amz-sdk-checksum-algorithm", "SHA256")
+        .match_header("x-amz-content-sha256", hex(&digest).as_str())
+        .match_header(
+            "authorization",
+            mockito::Matcher::Regex(
+                "SignedHeaders=[^,]*x-amz-checksum-sha256;[^,]*x-amz-sdk-checksum-algorithm".into(),
+            ),
+        )
+        .match_body(bytes.clone())
+        .with_header("ETag", "\"etag\"")
+        .create_async()
+        .await;
+
+    PutObjectReader::new("key", Cursor::new(bytes), 1000, digest)
+        .checksum_sha256()
+        .request(&s3, &RequestOptions::default())
+        .await?;
+    put.assert_async().await;
+    Ok(())
+}
+
+/// A create (`If-None-Match: *`) with the checksum sends and signs both.
+#[test]
+fn a_create_with_a_checksum_signs_both() -> Result<()> {
+    let s3 = loopback_s3("http://127.0.0.1:9".to_string());
+    let digest = sha256(b"abc");
+    let action = PutObjectReader::new("key", Cursor::new(Vec::new()), 3, digest)
+        .if_none_match()
+        .checksum_sha256();
+    let (headers, names) = signed(&action, &s3, &digest, 3)?;
+    ensure!(
+        names
+            == "content-length;host;if-none-match;user-agent;x-amz-checksum-sha256;\
+                x-amz-content-sha256;x-amz-date;x-amz-sdk-checksum-algorithm",
+        "{names}"
+    );
+    ensure!(headers.get("if-none-match").map(String::as_str) == Some("*"));
+    ensure!(headers.get("x-amz-checksum-sha256") == Some(&Base64::encode_string(&digest)));
+    ensure!(
+        headers
+            .get("x-amz-sdk-checksum-algorithm")
+            .map(String::as_str)
+            == Some("SHA256")
+    );
+    Ok(())
+}
+
 /// Without a signature there is no `x-amz-content-sha256` to check: the digest
 /// goes as `x-amz-checksum-sha256`, which the server checks the same way.
 #[tokio::test]
 async fn an_unsigned_upload_carries_its_digest_as_a_checksum() -> Result<()> {
-    use base64ct::{Base64, Encoding};
-
     let mut server = mockito::Server::new_async().await;
     let s3 = S3::new(
         &Credentials::new("test", &SecretString::new("test".into())),
@@ -87,6 +231,7 @@ async fn an_unsigned_upload_carries_its_digest_as_a_checksum() -> Result<()> {
             "x-amz-checksum-sha256",
             Base64::encode_string(&digest).as_str(),
         )
+        .match_header("x-amz-sdk-checksum-algorithm", mockito::Matcher::Missing)
         .match_header("authorization", mockito::Matcher::Missing)
         .match_body(bytes.clone())
         .create_async()

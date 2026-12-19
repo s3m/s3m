@@ -14,8 +14,8 @@
 //! and each part's checksum given on completion (`Part::checksum`). Cloudflare
 //! R2 answers a SHA-256 checksum on a part with `501 NotImplemented` (it takes
 //! CRC32 and CRC32C ones), so an unsigned upload through this reader does not
-//! work there. Signed requests send no checksum
-//! header: the signature covers the digest.
+//! work there. Signed requests send no checksum header unless asked for
+//! ([`UploadPartReader::checksum_sha256`]): the signature covers the digest.
 //!
 //! <https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html>
 
@@ -38,19 +38,27 @@ pub struct UploadPartReader<'a, R> {
     body: R,
     length: u64,
     sha256: [u8; 32],
-    // The SHA-256 in base64, sent as `x-amz-checksum-sha256` when the request is
-    // not signed.
-    unsigned_checksum: Option<String>,
+    // The SHA-256 in base64, sent as `x-amz-checksum-sha256`: asked for
+    // (`checksum_sha256`), or set when the request is not signed.
+    checksum: Option<String>,
+    // Whether the checksum was asked for, so the request names its algorithm.
+    checksum_requested: bool,
 }
 
 impl<R> fmt::Debug for UploadPartReader<'_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UploadPartReader")
+        let mut debug = f.debug_struct("UploadPartReader");
+        debug
             .field("key", &self.key)
             .field("upload_id", &self.upload_id)
             .field("part_number", &self.part_number)
-            .field("length", &self.length)
-            .finish_non_exhaustive()
+            .field("length", &self.length);
+        // Only when asked for, so that a part without it prints what it
+        // printed before the option existed.
+        if self.checksum_requested {
+            debug.field("checksum_sha256", &true);
+        }
+        debug.finish_non_exhaustive()
     }
 }
 
@@ -77,8 +85,38 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> UploadPartReader<'a, R> {
             body,
             length,
             sha256,
-            unsigned_checksum: None,
+            checksum: None,
+            checksum_requested: false,
         }
+    }
+
+    /// Send the SHA-256 given to [`Self::new`] as `x-amz-checksum-sha256` (in
+    /// base64), with `x-amz-sdk-checksum-algorithm: SHA256`, both signed, on a
+    /// signed request too, as
+    /// [`PutObjectReader::checksum_sha256`](super::PutObjectReader::checksum_sha256)
+    /// does for a single PUT.
+    ///
+    /// It belongs to an upload whose object is to carry a SHA-256 composite
+    /// checksum, a choice of the caller: create the upload with
+    /// `ChecksumAlgorithm::Sha256`
+    /// ([`CreateMultipartUpload`](super::CreateMultipartUpload)), send every
+    /// part with this checksum, and complete it with each part's
+    /// `ChecksumSHA256` (`Part::checksum` of
+    /// [`CompleteMultipartUpload`](super::CompleteMultipartUpload)). AWS takes a
+    /// part checksum only in an upload created for its algorithm. A signed part
+    /// is checked against `x-amz-content-sha256` without it, so an upload with
+    /// Object Lock does not need it for that reason. Cloudflare R2 answers a
+    /// SHA-256 checksum on a part with `501 NotImplemented` (#80). Without this
+    /// the request is unchanged.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_UploadPart.html>
+    #[must_use]
+    pub fn checksum_sha256(mut self) -> Self {
+        if self.checksum.is_none() {
+            self.checksum = Some(Base64::encode_string(&self.sha256));
+        }
+        self.checksum_requested = true;
+        self
     }
 
     /// Send the part, and return its `ETag`, which
@@ -94,8 +132,8 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> UploadPartReader<'a, R> {
     pub async fn request(mut self, s3: &S3, globals: &RequestOptions) -> Result<String> {
         let length = usize::try_from(self.length)
             .map_err(|_| Error::Other(format!("a part of {} bytes is too long", self.length)))?;
-        if s3.no_sign_request {
-            self.unsigned_checksum = Some(Base64::encode_string(&self.sha256));
+        if s3.no_sign_request && self.checksum.is_none() {
+            self.checksum = Some(Base64::encode_string(&self.sha256));
         }
         let (url, headers) = self.sign(s3, &self.sha256, None, Some(length))?;
         let response = request::request_with_reader(
@@ -139,10 +177,15 @@ impl<R> Action for UploadPartReader<'_, R> {
     }
 
     fn headers(&self) -> Option<BTreeMap<&str, &str>> {
-        self.unsigned_checksum.as_deref().map(|checksum| {
+        let mut headers = BTreeMap::new();
+        if let Some(checksum) = &self.checksum {
             // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html>
-            BTreeMap::from([("x-amz-checksum-sha256", checksum)])
-        })
+            headers.insert("x-amz-checksum-sha256", checksum.as_str());
+        }
+        if self.checksum_requested {
+            headers.insert("x-amz-sdk-checksum-algorithm", "SHA256");
+        }
+        (!headers.is_empty()).then_some(headers)
     }
 
     fn query_pairs(&self) -> Option<BTreeMap<&str, &str>> {

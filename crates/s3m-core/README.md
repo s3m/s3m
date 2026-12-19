@@ -138,6 +138,14 @@ upload already). An unsigned `UploadPartReader` sends the part's
 `ChecksumAlgorithm::Sha256` and give each part's checksum on completion; R2
 answers a SHA-256 checksum on a part with `501 NotImplemented`.
 
+`checksum_sha256()` on `PutObjectReader` and `UploadPartReader` sends the given
+SHA-256 as `x-amz-checksum-sha256`, with `x-amz-sdk-checksum-algorithm`, on a
+signed request too: AWS requires a checksum on an upload that gets an Object
+Lock retention, a bucket's default retention included. For parts it belongs to
+a SHA-256 composite checksum, the caller's choice: create the upload with
+`ChecksumAlgorithm::Sha256`, send every part with the checksum, and give each
+part's checksum on completion.
+
 `if_none_match()` on `PutObjectReader` or `PutObject` stores the object only if
 no object is at its key (`If-None-Match: *`); a refusal is
 `Error::is_precondition_failed()` (also for the second of two creates of the

@@ -9,7 +9,9 @@
 //! A signed request carries the SHA-256 as `x-amz-content-sha256`, and the
 //! server refuses a body that is not that digest. An unsigned one
 //! (`no_sign_request`) carries it as `x-amz-checksum-sha256`, which the server
-//! checks the same way.
+//! checks the same way. [`PutObjectReader::checksum_sha256`] sends it as
+//! `x-amz-checksum-sha256` on a signed request too, as the AWS documentation
+//! asks of an upload that gets an Object Lock retention.
 
 use crate::s3::error::{Error, Result};
 use crate::s3::{
@@ -29,18 +31,26 @@ pub struct PutObjectReader<'a, R> {
     length: u64,
     sha256: [u8; 32],
     if_none_match: bool,
-    // The SHA-256 in base64, sent as `x-amz-checksum-sha256` when the request is
-    // not signed.
-    unsigned_checksum: Option<String>,
+    // The SHA-256 in base64, sent as `x-amz-checksum-sha256`: asked for
+    // (`checksum_sha256`), or set when the request is not signed.
+    checksum: Option<String>,
+    // Whether the checksum was asked for, so the request names its algorithm.
+    checksum_requested: bool,
 }
 
 impl<R> fmt::Debug for PutObjectReader<'_, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PutObjectReader")
+        let mut debug = f.debug_struct("PutObjectReader");
+        debug
             .field("key", &self.key)
             .field("length", &self.length)
-            .field("if_none_match", &self.if_none_match)
-            .finish_non_exhaustive()
+            .field("if_none_match", &self.if_none_match);
+        // Only what was set, so that a builder without these options prints
+        // what it printed before they existed.
+        if self.checksum_requested {
+            debug.field("checksum_sha256", &true);
+        }
+        debug.finish_non_exhaustive()
     }
 }
 
@@ -59,8 +69,33 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> PutObjectReader<'a, R> {
             length,
             sha256,
             if_none_match: false,
-            unsigned_checksum: None,
+            checksum: None,
+            checksum_requested: false,
         }
+    }
+
+    /// Send the SHA-256 given to [`Self::new`] as `x-amz-checksum-sha256` (in
+    /// base64), with `x-amz-sdk-checksum-algorithm: SHA256`, both signed, on a
+    /// signed request too: the server checks the body against it as it does
+    /// against `x-amz-content-sha256`, and stores it as the object's checksum.
+    ///
+    /// The AWS documentation requires `Content-MD5` or
+    /// `x-amz-sdk-checksum-algorithm` on an upload that gets an Object Lock
+    /// retention, a bucket's default retention included, and describes the
+    /// refusal of one without them (`400 InvalidRequest`): use this to write to
+    /// such a bucket on AWS. It is not sent by default, since providers
+    /// differ in the checksums they take (Cloudflare R2 and SHA-256 checksums
+    /// on parts, #80); without it the request is unchanged.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock-managing.html>
+    #[must_use]
+    pub fn checksum_sha256(mut self) -> Self {
+        if self.checksum.is_none() {
+            self.checksum = Some(Base64::encode_string(&self.sha256));
+        }
+        self.checksum_requested = true;
+        self
     }
 
     /// Create the object only if no object is at its key (`If-None-Match: *`):
@@ -92,8 +127,8 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> PutObjectReader<'a, R> {
     ) -> Result<BTreeMap<&'static str, String>> {
         let length = usize::try_from(self.length)
             .map_err(|_| Error::Other(format!("a body of {} bytes is too long", self.length)))?;
-        if s3.no_sign_request {
-            self.unsigned_checksum = Some(Base64::encode_string(&self.sha256));
+        if s3.no_sign_request && self.checksum.is_none() {
+            self.checksum = Some(Base64::encode_string(&self.sha256));
         }
         let (url, headers) = self.sign(s3, &self.sha256, None, Some(length))?;
         let response = request::request_with_reader(
@@ -129,9 +164,15 @@ impl<R> Action for PutObjectReader<'_, R> {
         if self.if_none_match {
             headers.insert("if-none-match", "*");
         }
-        if let Some(checksum) = &self.unsigned_checksum {
+        if let Some(checksum) = &self.checksum {
             // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/checking-object-integrity.html>
             headers.insert("x-amz-checksum-sha256", checksum.as_str());
+        }
+        if self.checksum_requested {
+            // What AWS asks of an upload with an Object Lock retention; it has
+            // to name the algorithm of the checksum sent.
+            // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>
+            headers.insert("x-amz-sdk-checksum-algorithm", "SHA256");
         }
         (!headers.is_empty()).then_some(headers)
     }
