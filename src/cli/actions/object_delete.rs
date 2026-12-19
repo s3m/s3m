@@ -418,19 +418,31 @@ async fn look_up_version(s3: &S3, key: &str, version: &str) -> Result<VersionLoo
 /// The outcome of a single-object delete, making it clear when a versioned
 /// bucket only inserted a delete marker (data retained) rather than removing
 /// the object. With a version id, `x-amz-delete-marker` tells that the
-/// version removed was itself a delete marker.
+/// version removed was itself a delete marker. The answer naming the version
+/// asked for is what says that version was the one deleted: one naming
+/// another was refused before this, and one naming none says only that
+/// something was (#135).
 fn single_delete_message(
     key: &str,
     requested_version: Option<&str>,
     lookup: Option<VersionLookup>,
     output: &actions::DeleteObjectOutput,
 ) -> String {
+    let named = requested_version.is_some_and(|asked| output.version_id.as_deref() == Some(asked));
     match (requested_version, lookup) {
         (Some(v), Some(VersionLookup::Unconfirmed)) => format!(
             "{key}: delete of version {v} sent; not confirmed (the version could not be looked up)"
         ),
-        (Some(v), Some(VersionLookup::Marker)) => format!("{key}: deleted delete marker {v}"),
-        (Some(v), _) => format!("{key}: deleted version {v}"),
+        (Some(v), Some(VersionLookup::Marker)) if named => {
+            format!("{key}: deleted delete marker {v}")
+        }
+        (Some(v), _) if named => format!("{key}: deleted version {v}"),
+        (Some(v), Some(VersionLookup::Marker)) => format!(
+            "{key}: deleted, not confirmed as delete marker {v} (the answer named no version)"
+        ),
+        (Some(v), _) => {
+            format!("{key}: deleted, not confirmed as version {v} (the answer named no version)")
+        }
         (None, _) if output.delete_marker => match &output.version_id {
             Some(v) => {
                 format!(

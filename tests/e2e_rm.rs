@@ -759,6 +759,16 @@ mod delete_version {
         mock.expect(expect).create()
     }
 
+    /// The delete of version `v1`, answered with `204` and no version named.
+    fn delete_unnamed(server: &mut Server, expect: usize) -> mockito::Mock {
+        server
+            .mock("DELETE", "/bucket/dir/file.iso")
+            .match_query(version("v1"))
+            .with_status(204)
+            .expect(expect)
+            .create()
+    }
+
     fn rm(server: &Server) -> Output {
         run_against(
             server,
@@ -987,6 +997,31 @@ mod delete_version {
         assert!(out.stdout.is_empty(), "{:?}", out.stdout);
         head.assert();
         delete.assert();
+    }
+
+    /// An answer that names no version says only that something was deleted:
+    /// `rm` reports the delete and does not claim the version it asked for
+    /// (#135). A server that does not name the version it removed is not
+    /// refused: the lookup found it before the delete was sent.
+    #[test]
+    fn a_delete_that_names_no_version_does_not_claim_it() {
+        for (status, headers, message) in [
+            (200, NAMED, "deleted, not confirmed as version v1"),
+            (405, MARKER, "deleted, not confirmed as delete marker v1"),
+        ] {
+            let mut server = Server::new();
+            let head = head(&mut server, status, headers);
+            let delete = delete_unnamed(&mut server, 1);
+            let out = rm(&server);
+            assert!(out.status.success(), "{status} {headers:?}: {out:?}");
+            assert_eq!(
+                String::from_utf8_lossy(&out.stdout).as_ref(),
+                format!("dir/file.iso: {message} (the answer named no version)\n").as_str(),
+                "{status} {headers:?}"
+            );
+            head.assert();
+            delete.assert();
+        }
     }
 
     #[test]
