@@ -95,6 +95,14 @@ fn r2_limitation(error: &S3Error) -> bool {
     error.status() == Some(501) && error.code() == Some("NotImplemented")
 }
 
+// R2's real answer to the bucket-level reads GetBucketVersioning and
+// GetObjectLockConfiguration, seen in the first run against it (2026-12-19), is
+// 403 AccessDenied, not 501: the API token of an R2 bucket cannot use them. Either
+// refusal is taken as R2 not offering the call; anything else fails the run.
+fn r2_bucket_refusal(error: &S3Error) -> bool {
+    r2_limitation(error) || (error.status() == Some(403) && error.code() == Some("AccessDenied"))
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().collect();
@@ -353,7 +361,9 @@ impl Checks {
                     .filter(|item| {
                         !item.marker
                             && !self.stored.iter().any(|stored| {
-                                stored.key == item.key && stored.version == item.version
+                                stored.key == item.key
+                                    && (self.provider == Provider::R2
+                                        || stored.version == item.version)
                             })
                     })
                     .count();
@@ -1057,8 +1067,8 @@ fn register_for_script(key: &str) -> Result<()> {
 // only answer accepted for that is R2's refusal of what it does not implement.
 async fn r2_bucket_versioning(checks: &mut Checks) -> Result<Verdict> {
     match GetBucketVersioning::new().request(&checks.s3).await {
-        Err(error) if r2_limitation(&error) => Ok(Verdict::Note(format!(
-            "R2 does not implement GetBucketVersioning as documented: {}",
+        Err(error) if r2_bucket_refusal(&error) => Ok(Verdict::Note(format!(
+            "R2 does not offer GetBucketVersioning: {}",
             server_detail(&error)
         ))),
         Err(error) => Ok(Verdict::Fail(format!(
@@ -1076,8 +1086,8 @@ async fn r2_bucket_versioning(checks: &mut Checks) -> Result<Verdict> {
 // Lock support from this call needs to know what R2 really answers.
 async fn r2_object_lock_configuration(checks: &mut Checks) -> Result<Verdict> {
     match GetObjectLockConfiguration::new().request(&checks.s3).await {
-        Err(error) if r2_limitation(&error) => Ok(Verdict::Note(format!(
-            "R2 does not implement GetObjectLockConfiguration as documented: {}",
+        Err(error) if r2_bucket_refusal(&error) => Ok(Verdict::Note(format!(
+            "R2 does not offer GetObjectLockConfiguration: {}",
             server_detail(&error)
         ))),
         Err(error) => Ok(Verdict::Fail(format!(
@@ -1180,21 +1190,28 @@ async fn abort_upload(s3: &S3, key: &str, upload_id: &str) -> Result<(), String>
     Err(last)
 }
 
-// A delete always names the version it removes. The GOVERNANCE bypass is sent on
-// AWS only, where a retention can be GOVERNANCE: Cloudflare lists the header as
+// A delete on AWS always names the version it removes. R2 has no versions: it
+// answers a delete that names one with 501 NotImplemented (seen in the first run
+// against it), so a delete there names only the key. The GOVERNANCE bypass is sent
+// on AWS only, where a retention can be GOVERNANCE: Cloudflare lists the header as
 // unsupported on R2's DeleteObject.
 //
 // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html>
 // <https://developers.cloudflare.com/r2/api/s3/api/>
 async fn delete_stored(s3: &S3, provider: Provider, stored: &Stored) -> Result<(), String> {
     let bypass = provider == Provider::Aws;
+    let version = if provider == Provider::Aws {
+        stored.version.clone()
+    } else {
+        None
+    };
     let mut last = String::from("the delete was never sent");
     for attempt in 0..3 {
         if attempt > 0 {
             tokio::time::sleep(Duration::from_millis(500)).await;
         }
         match DeleteObject::new(&stored.key)
-            .version_id(stored.version.clone())
+            .version_id(version.clone())
             .bypass_governance(bypass)
             .request(s3)
             .await
