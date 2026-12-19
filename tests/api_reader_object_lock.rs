@@ -15,11 +15,12 @@ mod common;
 
 use common::{RustFSContext, owned_bucket::OwnedBucket};
 use s3m_core::{
-    Credentials, ObjectLockMode, Region, RequestOptions, S3,
+    Credentials, ObjectLock, ObjectLockMode, Region, RequestOptions, S3,
     s3::{
         actions::{
-            CompleteMultipartUpload, CreateBucket, CreateMultipartUpload, GetObjectRetention, Part,
-            PutObjectLockConfiguration, PutObjectReader, UploadPartReader,
+            CompleteMultipartUpload, CreateBucket, CreateMultipartUpload, GetObjectLegalHold,
+            GetObjectRetention, Part, PutObjectLegalHold, PutObjectLockConfiguration,
+            PutObjectReader, UploadPartReader,
         },
         checksum::{Checksum, ChecksumAlgorithm},
     },
@@ -58,7 +59,7 @@ async fn locked_bucket<'a>(rustfs: &'a RustFSContext, label: &str) -> (OwnedBuck
     (bucket, s3)
 }
 
-async fn retention_mode(s3: &S3, key: &str) -> (Option<String>, Option<String>) {
+async fn retention_of(s3: &S3, key: &str) -> (Option<String>, Option<String>) {
     let retention = GetObjectRetention::new(key, None)
         .request(s3)
         .await
@@ -130,8 +131,80 @@ async fn a_reader_upload_with_its_checksum_takes_the_default_retention() {
     .expect("complete the upload");
 
     for key in ["single", "created", "parts"] {
-        let (mode, until) = retention_mode(&s3, key).await;
+        let (mode, until) = retention_of(&s3, key).await;
         assert_eq!(mode.as_deref(), Some("COMPLIANCE"), "{key}");
         assert!(until.is_some_and(|date| !date.is_empty()), "{key}");
     }
+}
+
+/// An upload from a reader carries an Object Lock of its own: a COMPLIANCE
+/// retention, read back with its mode and the same instant, and, with a
+/// create, a governance retention and then a legal hold, merged into one lock
+/// and kept by an empty lock given after them: both read back, the hold as on
+/// and then released (#132).
+#[tokio::test]
+async fn a_reader_upload_carries_its_own_object_lock() {
+    // A whole second a day from now, in UTC: always in the future, short.
+    let until = jiff::Timestamp::now()
+        .checked_add(jiff::SignedDuration::from_hours(24))
+        .and_then(|until| until.round(jiff::Unit::Second))
+        .expect("a retain-until date");
+    let rustfs = RustFSContext::get_or_start().await;
+    let (_bucket, s3) = locked_bucket(&rustfs, "reader-object-lock").await;
+    let options = RequestOptions::default();
+    let bytes = content(1000);
+    let digest = sha256(&bytes);
+
+    let retention = ObjectLock {
+        retention: Some((ObjectLockMode::Compliance, until.to_string())),
+        legal_hold: None,
+    };
+    PutObjectReader::new("retained", Cursor::new(bytes.clone()), 1000, digest)
+        .object_lock(retention)
+        .request(&s3, &options)
+        .await
+        .expect("put with a retention");
+    let (mode, until_read) = retention_of(&s3, "retained").await;
+    assert_eq!(mode.as_deref(), Some("COMPLIANCE"));
+    let read = until_read.expect("a retain-until date");
+    assert_eq!(
+        read.parse::<jiff::Timestamp>().expect("an RFC 3339 date"),
+        until,
+        "{read}"
+    );
+
+    let governance = ObjectLock {
+        retention: Some((ObjectLockMode::Governance, until.to_string())),
+        legal_hold: None,
+    };
+    let hold = ObjectLock {
+        retention: None,
+        legal_hold: Some(true),
+    };
+    PutObjectReader::new("held", Cursor::new(bytes), 1000, digest)
+        .object_lock(governance)
+        .object_lock(hold)
+        .object_lock(ObjectLock::default())
+        .if_none_match()
+        .request(&s3, &options)
+        .await
+        .expect("create with a legal hold");
+    let status = GetObjectLegalHold::new("held", None)
+        .request(&s3)
+        .await
+        .expect("get the legal hold")
+        .status;
+    assert_eq!(status.as_deref(), Some("ON"));
+    let (mode, until_read) = retention_of(&s3, "held").await;
+    assert_eq!(mode.as_deref(), Some("GOVERNANCE"));
+    let read = until_read.expect("the retention kept next to the hold");
+    assert_eq!(
+        read.parse::<jiff::Timestamp>().expect("an RFC 3339 date"),
+        until,
+        "{read}"
+    );
+    PutObjectLegalHold::new("held", false, None)
+        .request(&s3)
+        .await
+        .expect("release the legal hold");
 }

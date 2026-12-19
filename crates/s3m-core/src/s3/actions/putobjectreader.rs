@@ -12,11 +12,14 @@
 //! checks the same way. [`PutObjectReader::checksum_sha256`] sends it as
 //! `x-amz-checksum-sha256` on a signed request too, as the AWS documentation
 //! asks of an upload that gets an Object Lock retention.
+//! [`PutObjectReader::object_lock`] gives the object a retention or a legal
+//! hold of its own.
 
 use crate::s3::error::{Error, Result};
 use crate::s3::{
     S3,
     actions::{Action, response_error, response_etag, upload_response_headers},
+    object_lock::ObjectLock,
     options::RequestOptions,
     request,
 };
@@ -36,6 +39,7 @@ pub struct PutObjectReader<'a, R> {
     checksum: Option<String>,
     // Whether the checksum was asked for, so the request names its algorithm.
     checksum_requested: bool,
+    object_lock: Option<ObjectLock>,
 }
 
 impl<R> fmt::Debug for PutObjectReader<'_, R> {
@@ -49,6 +53,9 @@ impl<R> fmt::Debug for PutObjectReader<'_, R> {
         // what it printed before they existed.
         if self.checksum_requested {
             debug.field("checksum_sha256", &true);
+        }
+        if let Some(object_lock) = &self.object_lock {
+            debug.field("object_lock", object_lock);
         }
         debug.finish_non_exhaustive()
     }
@@ -71,7 +78,47 @@ impl<'a, R: AsyncRead + Unpin + Send + 'static> PutObjectReader<'a, R> {
             if_none_match: false,
             checksum: None,
             checksum_requested: false,
+            object_lock: None,
         }
+    }
+
+    /// Give the object the retention, the legal hold, or both, of
+    /// `object_lock`, sent as `x-amz-object-lock-mode`,
+    /// `x-amz-object-lock-retain-until-date` and `x-amz-object-lock-legal-hold`
+    /// (signed), as [`PutObject`](super::PutObject) does. The bucket has to have
+    /// Object Lock enabled.
+    ///
+    /// A lock that sets anything, a legal hold alone included (also
+    /// `legal_hold: Some(false)`, which sends `OFF`), turns on
+    /// [`Self::checksum_sha256`]. This is a choice made for AWS: its
+    /// documentation refuses an upload with a retention that has no checksum,
+    /// and the digest is already given, so it costs nothing. Other providers
+    /// may differ: Cloudflare R2 lists these PUT headers as unsupported, and
+    /// Backblaze B2 does not document the checksum headers with them.
+    ///
+    /// A later call is merged into the lock of an earlier one, field by field:
+    /// a retention or a legal hold it sets (`Some`, `Some(false)` included)
+    /// replaces the earlier one, a field it leaves `None` keeps the earlier
+    /// value. So a retention and then a legal hold send both, and an empty
+    /// [`ObjectLock`] (`ObjectLock::default()`) changes nothing: it neither
+    /// clears an earlier lock nor turns the checksum on, and on a builder
+    /// without a lock the request stays as it was.
+    ///
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html>
+    /// <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>
+    #[must_use]
+    pub fn object_lock(mut self, object_lock: ObjectLock) -> Self {
+        let earlier = self.object_lock.take().unwrap_or_default();
+        let merged = ObjectLock {
+            retention: object_lock.retention.or(earlier.retention),
+            legal_hold: object_lock.legal_hold.or(earlier.legal_hold),
+        };
+        if merged.is_empty() {
+            return self;
+        }
+        self = self.checksum_sha256();
+        self.object_lock = Some(merged);
+        self
     }
 
     /// Send the SHA-256 given to [`Self::new`] as `x-amz-checksum-sha256` (in
@@ -173,6 +220,10 @@ impl<R> Action for PutObjectReader<'_, R> {
             // to name the algorithm of the checksum sent.
             // <https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutObject.html>
             headers.insert("x-amz-sdk-checksum-algorithm", "SHA256");
+        }
+        if let Some(object_lock) = &self.object_lock {
+            // <https://docs.aws.amazon.com/AmazonS3/latest/userguide/object-lock.html>
+            object_lock.apply(&mut headers);
         }
         (!headers.is_empty()).then_some(headers)
     }

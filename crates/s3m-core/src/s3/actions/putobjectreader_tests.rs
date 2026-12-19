@@ -1,5 +1,9 @@
 use super::PutObjectReader;
-use crate::s3::{Credentials, Region, RequestOptions, S3, actions::Action};
+use crate::s3::{
+    Credentials, Region, RequestOptions, S3,
+    actions::Action,
+    object_lock::{ObjectLock, ObjectLockMode},
+};
 use anyhow::{Result, ensure};
 use base64ct::{Base64, Encoding};
 use secrecy::SecretString;
@@ -86,8 +90,9 @@ fn signed(
     Ok((headers, names))
 }
 
-/// Without the opt-in, a signed upload is what it was before it: no checksum,
-/// no algorithm, the same signed names (#130).
+/// Without the opt-ins, a signed upload is what it was before them: no
+/// checksum, no algorithm, no Object Lock, the same signed names (#130, #132).
+/// An empty Object Lock sets nothing, so it sends nothing either.
 #[test]
 fn a_plain_signed_upload_is_unchanged() -> Result<()> {
     let s3 = loopback_s3("http://127.0.0.1:9".to_string());
@@ -113,6 +118,210 @@ fn a_plain_signed_upload_is_unchanged() -> Result<()> {
         "{headers:?}"
     );
     ensure!(headers.get("x-amz-content-sha256") == Some(&hex(&digest)));
+
+    let empty = PutObjectReader::new("key", Cursor::new(Vec::new()), 3, digest)
+        .object_lock(ObjectLock::default());
+    ensure!(signed(&empty, &s3, &digest, 3)? == (headers, names));
+    Ok(())
+}
+
+/// An empty Object Lock changes nothing: after a legal hold it leaves the hold
+/// and its checksum, after the checksum alone it adds no lock. A hold
+/// explicitly off is not empty: it replaces the earlier hold and is sent as
+/// `OFF` (#132).
+#[test]
+fn an_empty_lock_changes_nothing() -> Result<()> {
+    let s3 = loopback_s3("http://127.0.0.1:9".to_string());
+    let digest = sha256(b"abc");
+    let new = || PutObjectReader::new("key", Cursor::new(Vec::new()), 3, digest);
+    let with_hold = |on| ObjectLock {
+        retention: None,
+        legal_hold: Some(on),
+    };
+    let sent_hold = |(headers, _): &(BTreeMap<String, String>, String)| {
+        headers.get("x-amz-object-lock-legal-hold").cloned()
+    };
+
+    let held = signed(&new().object_lock(with_hold(true)), &s3, &digest, 3)?;
+    ensure!(sent_hold(&held).as_deref() == Some("ON"), "{held:?}");
+    ensure!(held.0.contains_key("x-amz-checksum-sha256"), "{held:?}");
+    let then_empty = new()
+        .object_lock(with_hold(true))
+        .object_lock(ObjectLock::default());
+    let then_empty = signed(&then_empty, &s3, &digest, 3)?;
+    ensure!(then_empty == held, "{then_empty:?}");
+
+    let checksum = signed(&new().checksum_sha256(), &s3, &digest, 3)?;
+    let checksum_then_empty = new().checksum_sha256().object_lock(ObjectLock::default());
+    ensure!(signed(&checksum_then_empty, &s3, &digest, 3)? == checksum);
+
+    let off = new()
+        .object_lock(with_hold(true))
+        .object_lock(with_hold(false));
+    let off = signed(&off, &s3, &digest, 3)?;
+    ensure!(sent_hold(&off).as_deref() == Some("OFF"), "{off:?}");
+    ensure!(off.0.contains_key("x-amz-checksum-sha256"), "{off:?}");
+    Ok(())
+}
+
+/// A later lock is merged into the earlier one field by field: what it sets
+/// replaces the earlier value, what it leaves unset keeps it. A retention and
+/// then a hold send both, in either order; a later retention replaces the
+/// earlier one; a hold turned off keeps the retention (#132).
+#[test]
+fn a_later_lock_sets_only_its_fields() -> Result<()> {
+    let s3 = loopback_s3("http://127.0.0.1:9".to_string());
+    let digest = sha256(b"abc");
+    let new = || PutObjectReader::new("key", Cursor::new(Vec::new()), 3, digest);
+    let retained = |until: &str| ObjectLock {
+        retention: Some((ObjectLockMode::Governance, until.to_string())),
+        legal_hold: None,
+    };
+    let held = |on| ObjectLock {
+        retention: None,
+        legal_hold: Some(on),
+    };
+    let both = |until: &str, on| -> Result<(BTreeMap<String, String>, String)> {
+        signed(
+            &new().object_lock(ObjectLock {
+                retention: Some((ObjectLockMode::Governance, until.to_string())),
+                legal_hold: Some(on),
+            }),
+            &s3,
+            &digest,
+            3,
+        )
+    };
+    let lock_of = |(headers, _): &(BTreeMap<String, String>, String)| {
+        [
+            "x-amz-object-lock-mode",
+            "x-amz-object-lock-retain-until-date",
+            "x-amz-object-lock-legal-hold",
+        ]
+        .map(|name| headers.get(name).cloned())
+    };
+    let first = "2031-01-01T00:00:00Z";
+    let later = "2032-01-01T00:00:00Z";
+
+    let expected = both(first, true)?;
+    ensure!(
+        lock_of(&expected)
+            == [
+                Some("GOVERNANCE".to_string()),
+                Some(first.to_string()),
+                Some("ON".to_string())
+            ],
+        "{expected:?}"
+    );
+    let retention_then_hold = new().object_lock(retained(first)).object_lock(held(true));
+    let retention_then_hold = signed(&retention_then_hold, &s3, &digest, 3)?;
+    ensure!(retention_then_hold == expected, "{retention_then_hold:?}");
+    let hold_then_retention = new().object_lock(held(true)).object_lock(retained(first));
+    let hold_then_retention = signed(&hold_then_retention, &s3, &digest, 3)?;
+    ensure!(hold_then_retention == expected, "{hold_then_retention:?}");
+
+    let replaced = new()
+        .object_lock(retained(first))
+        .object_lock(held(true))
+        .object_lock(retained(later));
+    let replaced = signed(&replaced, &s3, &digest, 3)?;
+    ensure!(replaced == both(later, true)?, "{replaced:?}");
+
+    let off = new()
+        .object_lock(retained(first))
+        .object_lock(held(true))
+        .object_lock(held(false));
+    let off = signed(&off, &s3, &digest, 3)?;
+    ensure!(off == both(first, false)?, "{off:?}");
+    Ok(())
+}
+
+/// The lock shows in the debug output only when one is set; an empty one
+/// leaves the output of a plain upload (#132).
+#[test]
+fn the_debug_output_shows_the_lock_only_when_set() -> Result<()> {
+    let new = || PutObjectReader::new("key", Cursor::new(Vec::new()), 3, [0; 32]);
+    let empty = format!("{:?}", new().object_lock(ObjectLock::default()));
+    ensure!(
+        empty == r#"PutObjectReader { key: "key", length: 3, if_none_match: false, .. }"#,
+        "{empty}"
+    );
+    let held = format!(
+        "{:?}",
+        new().object_lock(ObjectLock {
+            retention: None,
+            legal_hold: Some(true),
+        })
+    );
+    ensure!(
+        held == r#"PutObjectReader { key: "key", length: 3, if_none_match: false, checksum_sha256: true, object_lock: ObjectLock { retention: None, legal_hold: Some(true) }, .. }"#,
+        "{held}"
+    );
+    Ok(())
+}
+
+/// A lock after the checksum keeps the base64 already computed (#132).
+#[test]
+fn a_lock_keeps_the_checksum_computed() -> Result<()> {
+    let action = PutObjectReader::new("key", Cursor::new(Vec::new()), 3, [0; 32]).checksum_sha256();
+    let first = action.checksum.as_deref().map(str::as_ptr);
+    let action = action.object_lock(ObjectLock {
+        retention: None,
+        legal_hold: Some(true),
+    });
+    ensure!(action.checksum.as_deref().map(str::as_ptr) == first);
+    Ok(())
+}
+
+/// With `object_lock`, a create sends the retention, the legal hold, the
+/// condition and the checksum the lock turns on, all signed (#132).
+#[tokio::test]
+async fn a_create_with_an_object_lock_signs_its_headers() -> Result<()> {
+    let mut server = mockito::Server::new_async().await;
+    let s3 = loopback_s3(server.url());
+    let bytes = body(1000);
+    let digest = sha256(&bytes);
+    let put = server
+        .mock("PUT", "/bucket/key")
+        .match_header("x-amz-object-lock-mode", "COMPLIANCE")
+        .match_header(
+            "x-amz-object-lock-retain-until-date",
+            "2031-01-01T00:00:00Z",
+        )
+        .match_header("x-amz-object-lock-legal-hold", "ON")
+        .match_header("if-none-match", "*")
+        .match_header(
+            "x-amz-checksum-sha256",
+            Base64::encode_string(&digest).as_str(),
+        )
+        .match_header("x-amz-sdk-checksum-algorithm", "SHA256")
+        .match_header(
+            "authorization",
+            mockito::Matcher::Regex(
+                "SignedHeaders=content-length;host;if-none-match;user-agent;\
+                 x-amz-checksum-sha256;x-amz-content-sha256;x-amz-date;\
+                 x-amz-object-lock-legal-hold;x-amz-object-lock-mode;\
+                 x-amz-object-lock-retain-until-date;x-amz-sdk-checksum-algorithm,"
+                    .into(),
+            ),
+        )
+        .match_body(bytes.clone())
+        .create_async()
+        .await;
+
+    let object_lock = ObjectLock {
+        retention: Some((
+            ObjectLockMode::Compliance,
+            "2031-01-01T00:00:00Z".to_string(),
+        )),
+        legal_hold: Some(true),
+    };
+    PutObjectReader::new("key", Cursor::new(bytes), 1000, digest)
+        .object_lock(object_lock)
+        .if_none_match()
+        .request(&s3, &RequestOptions::default())
+        .await?;
+    put.assert_async().await;
     Ok(())
 }
 

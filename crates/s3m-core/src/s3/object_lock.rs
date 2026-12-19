@@ -6,7 +6,8 @@
 //!
 //! This type carries the per-upload settings and knows how to turn them into
 //! the `x-amz-object-lock-*` request headers consumed by
-//! [`PutObject`](crate::s3::actions::PutObject) and
+//! [`PutObject`](crate::s3::actions::PutObject),
+//! [`PutObjectReader::object_lock`](crate::s3::actions::PutObjectReader::object_lock) and
 //! [`CreateMultipartUpload`](crate::s3::actions::CreateMultipartUpload).
 //!
 //! Object Lock requires the target bucket to have been created with Object Lock

@@ -168,8 +168,12 @@ async fn put(s3: &S3, bytes: Vec<u8>, sha256: [u8; 32]) -> s3m_core::Result<()> 
 
 [`ObjectLock`] carries per-upload retention and legal-hold settings; pass it via
 [`RequestOptions::object_lock`] and it is emitted as the `x-amz-object-lock-*`
-headers on `PutObject` / `CreateMultipartUpload`. Enable Object Lock on the
-bucket at creation with `CreateBucket::new(acl, /* object_lock_enabled */ true)`.
+headers on `PutObject` / `CreateMultipartUpload`; `PutObjectReader::object_lock`
+takes it too, and also sends the body's checksum (for a legal hold alone too),
+which the AWS documentation requires with a retention; a later call there
+sets only the fields its `ObjectLock` sets and keeps the others, so an empty
+one changes nothing. Enable Object Lock on the bucket at creation with
+`CreateBucket::new(acl, /* object_lock_enabled */ true)`.
 
 ```rust
 use s3m_core::{ObjectLock, ObjectLockMode, RequestOptions};
