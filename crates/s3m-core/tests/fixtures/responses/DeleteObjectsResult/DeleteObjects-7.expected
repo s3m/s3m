@@ -1,0 +1,1 @@
+Ok(DeleteObjectsResult { deleted: [DeletedObject { key: "SampleDocument.txt", version_id: Some("OYcLXagmS.WaD..oyH4KRguB95_YhLs7"), delete_marker: false }], errors: [] })

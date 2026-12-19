@@ -1,0 +1,1 @@
+Ok(ListVersionsResult { name: "example-bucket", prefix: Some("photos/2006/"), key_marker: "", version_id_marker: Some(""), next_key_marker: None, next_version_id_marker: None, max_keys: 1000, is_truncated: false, versions: [], delete_markers: [] })

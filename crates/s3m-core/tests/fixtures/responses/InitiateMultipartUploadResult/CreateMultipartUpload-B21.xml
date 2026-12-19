@@ -1,0 +1,5 @@
+<InitiateMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <Bucket>my-bucket-name</Bucket>
+    <Key>object-1</Key>
+    <UploadId>4_z6145af89f355ac2f74ed0c1b_f2025e1f1817e0030_d20220128_m233615_c004_v0402000_t0048</UploadId>
+</InitiateMultipartUploadResult>

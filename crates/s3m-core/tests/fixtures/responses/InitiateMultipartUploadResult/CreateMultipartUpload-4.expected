@@ -1,0 +1,1 @@
+Ok(InitiateMultipartUploadResult { bucket: "amzn-s3-demo-bucket", key: "example-object", upload_id: "VXBsb2FkIElEIGZvciA2aWWpbmcncyBteS1tb3ZpZS5tMnRzIHVwbG9hZA" })

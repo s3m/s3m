@@ -1,0 +1,8 @@
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+<Deleted>
+<Key>keyname1</Key>
+</Deleted>
+<Deleted>
+<Key>keyname2</Key>
+</Deleted>
+</DeleteResult>

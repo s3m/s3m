@@ -1,0 +1,1 @@
+Ok(ObjectLockConfiguration { object_lock_enabled: Some("Enabled"), rule: Some(ObjectLockRule { default_retention: Some(DefaultRetention { mode: Some("GOVERNANCE"), days: Some(14), years: None }) }) })

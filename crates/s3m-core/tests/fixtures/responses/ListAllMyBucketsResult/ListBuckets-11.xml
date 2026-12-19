@@ -1,0 +1,16 @@
+<ListAllMyBucketsResult>
+   <Buckets>
+      <Bucket>
+         <CreationDate>2024-11-14T23:32:47+00:00</CreationDate>
+         <Name>amzn-s3-demo-bucket</Name>
+         <BucketRegion>us-east-2</BucketRegion>
+      </Bucket>
+   </Buckets>
+   <Owner>
+      <ID>AIDACKCEVSQ6C2EXAMPLE</ID>
+   </Owner>  
+   <Prefix>
+       amzn-s3-demo-bucket
+   </Prefix>
+   <ContinuationToken>eyJOZXh0VG9rZW4iOiBudWxsLCAiYm90b190cnVuY2F0ZV9hbW91bnQiEXAMPLE=</ContinuationToken>
+</ListAllMyBucketsResult>

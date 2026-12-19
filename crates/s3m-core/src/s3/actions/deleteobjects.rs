@@ -1,11 +1,11 @@
 use crate::s3::error::Error;
 use crate::{
     s3::actions::{Action, body, response_error},
-    s3::responses::DeleteObjectsResult,
+    s3::responses::{DeleteObjectsResult, from_s3_xml},
     s3::{S3, request, tools},
 };
 use bytes::Bytes;
-use quick_xml::{de::from_str, se::to_string};
+use quick_xml::se::to_string;
 use reqwest::Method;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -98,7 +98,7 @@ impl DeleteObjects {
         .await?;
 
         if response.status().is_success() {
-            Ok(from_str(
+            Ok(from_s3_xml(
                 &body::text_within(response, body::XML_LIMIT).await?,
             )?)
         } else {
@@ -148,6 +148,7 @@ mod tests {
         Credentials, Region, S3,
         responses::{DeleteError, DeletedObject},
     };
+    use quick_xml::de::from_str;
     use secrecy::SecretString;
 
     fn object(key: &str, version_id: Option<&str>) -> ObjectIdentifier {

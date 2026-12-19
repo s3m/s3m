@@ -1,0 +1,1 @@
+Ok(DeleteObjectsResult { deleted: [DeletedObject { key: "keyname1", version_id: None, delete_marker: false }, DeletedObject { key: "keyname2", version_id: None, delete_marker: false }], errors: [] })

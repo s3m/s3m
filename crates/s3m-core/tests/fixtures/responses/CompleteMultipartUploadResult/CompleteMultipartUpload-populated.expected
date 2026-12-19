@@ -1,0 +1,1 @@
+Ok(CompleteMultipartUploadResult { location: "http://amzn-s3-demo-bucket.s3.us-west-2.amazonaws.com/Example-Object", bucket: "amzn-s3-demo-bucket", key: "Example-Object", e_tag: "\"3858f62230ac3c915f300c664312c11f-9\"", checksum_crc32: None, checksum_crc32c: None, checksum_sha1: None, checksum_sha256: None, headers: {} })

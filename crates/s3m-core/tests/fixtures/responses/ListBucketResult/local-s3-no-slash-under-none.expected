@@ -1,0 +1,1 @@
+Ok(ListBucketResult { name: "", next_marker: None, delimiter: None, max_keys: 0, prefix: "", marker: None, encoding_type: None, is_truncated: false, next_continuation_token: None, continuation_token: Absent, start_after: Absent, key_count: Absent, contents: [], common_prefixes: None })

@@ -1,0 +1,1 @@
+Ok(ListAllMyBucketsResult { owner: Some(Owner { display_name: Some("rustfs"), id: "c19050dbcee97fda828689dda99097a6321af2248fa760517237346e5d9c8a66" }), buckets: Buckets { bucket: [Bucket { name: "corpus", creation_date: "2026-12-19T20:16:59.639Z", server_side_encryption_enabled: None }] }, continuation_token: None })

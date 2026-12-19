@@ -1,10 +1,18 @@
+use quick_xml::XmlVersion;
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::name::{Prefix, PrefixDeclaration, QName};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error};
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 mod element;
 pub use element::Element;
 
+#[cfg(test)]
+mod corpus_tests;
+#[cfg(test)]
+mod namespace_tests;
 mod versioning;
 pub use versioning::{MfaDelete, VersioningConfiguration, VersioningStatus};
 
@@ -193,76 +201,370 @@ pub struct ErrorResponse {
     pub request_id: String,
 }
 
-/// Parse an S3 answer whose document element must be `root`.
-///
-/// The deserializer doesn't look at the name of the document element, so any XML
-/// with the fields a struct needs would pass for it. That matters for the answers
-/// that confirm something was stored: another document with an `<ETag>` must not
-/// be taken for the completion of a multipart upload.
-///
-/// # Errors
-///
-/// Will return `Err` if the document element is not `root`, or the document can't
-/// be parsed into `T`
-pub(crate) fn from_xml_root<T: serde::de::DeserializeOwned>(
-    body: &str,
-    root: &str,
-) -> std::result::Result<T, quick_xml::DeError> {
-    use quick_xml::events::Event;
+const S3_NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
+const S3_NAMESPACE_WITHOUT_SLASH: &str = "http://s3.amazonaws.com/doc/2006-03-01";
+const XML_NAMESPACE: &str = "http://www.w3.org/XML/1998/namespace";
 
-    // The name of every top-level element: a document has exactly one.
-    let mut reader = quick_xml::Reader::from_str(body);
-    let mut top_level = Vec::new();
-    let mut depth = 0_usize;
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(element)) => {
-                if depth == 0 {
-                    top_level.push(element.local_name().as_ref().to_string());
-                }
-                depth += 1;
-            }
-            Ok(Event::Empty(element)) if depth == 0 => {
-                top_level.push(element.local_name().as_ref().to_string());
-            }
-            Ok(Event::End(_)) => depth = depth.saturating_sub(1),
-            Ok(Event::Eof) => break,
-            // Text outside the document element: not a document (an error message
-            // appended by something in between, for example).
-            Ok(Event::Text(text)) if depth == 0 => {
-                let text: &str = text.as_ref();
-                if !text
-                    .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                    .is_empty()
-                {
-                    return Err(quick_xml::DeError::Custom(format!(
-                        "expected a <{root}> document, got text outside it"
-                    )));
-                }
-            }
-            Ok(Event::CData(_) | Event::GeneralRef(_)) if depth == 0 => {
-                return Err(quick_xml::DeError::Custom(format!(
-                    "expected a <{root}> document, got text outside it"
-                )));
-            }
-            Ok(_) => {}
-            Err(error) => return Err(quick_xml::DeError::Custom(error.to_string())),
+/// The renames to make in a document, applied in one copy and only when there
+/// is one: a document that needs none is read where it is. The copy reserves
+/// the length of the document, which a rename never exceeds.
+struct Rewrite<'a> {
+    body: &'a str,
+    out: Option<String>,
+    copied: usize,
+}
+
+impl<'a> Rewrite<'a> {
+    const fn new(body: &'a str) -> Self {
+        Self {
+            body,
+            out: None,
+            copied: 0,
         }
     }
-    match top_level.as_slice() {
-        [found] if found == root => quick_xml::de::from_str(body),
-        [found] => Err(quick_xml::DeError::Custom(format!(
+
+    /// Put `with` in place of the `len` bytes at `from`.
+    fn replace(&mut self, from: usize, len: usize, with: &str) -> Result<(), quick_xml::DeError> {
+        let body = self.body;
+        let kept = body
+            .get(self.copied..from)
+            .ok_or_else(|| quick_xml::DeError::Custom("XML position out of range".to_string()))?;
+        let out = self
+            .out
+            .get_or_insert_with(|| String::with_capacity(body.len()));
+        out.push_str(kept);
+        out.push_str(with);
+        self.copied = from + len;
+        Ok(())
+    }
+
+    fn finish(self) -> Cow<'a, str> {
+        match self.out {
+            None => Cow::Borrowed(self.body),
+            Some(mut out) => {
+                out.push_str(self.body.get(self.copied..).unwrap_or_default());
+                Cow::Owned(out)
+            }
+        }
+    }
+}
+
+enum Namespace<T> {
+    None,
+    Resolved(T),
+    Unresolved,
+}
+
+struct Binding {
+    depth: usize,
+    prefix: Option<Box<str>>,
+    namespace: Namespace<String>,
+}
+
+#[derive(Default)]
+struct Vocabulary {
+    bindings: Vec<Binding>,
+    root_namespace: Option<Box<str>>,
+    xml_version: XmlVersion,
+}
+
+impl Vocabulary {
+    /// Enter the declarations on this tag before resolving its own name.
+    /// Return the location of a valid `xmlns:xml` declaration that needs to
+    /// be written literally for the deserializer's raw-value validation.
+    fn enter(&mut self, element: &BytesStart<'_>, depth: usize) -> Option<(usize, usize)> {
+        let mut xml_reference = None;
+        for attribute in element.attributes().with_checks(false) {
+            let Ok(attribute) = attribute else { break };
+            let prefix = match attribute.key.as_namespace_binding() {
+                Some(PrefixDeclaration::Default) => None,
+                Some(PrefixDeclaration::Named(prefix)) => Some(prefix),
+                None => continue,
+            };
+            let raw = attribute.value.as_ref();
+            let expanded = attribute.normalized_value(self.xml_version);
+            if prefix == Some("xml") && matches!(expanded.as_deref(), Ok(XML_NAMESPACE)) {
+                if raw != XML_NAMESPACE {
+                    // The attribute iterator borrows values from the start tag.
+                    let offset = raw.as_ptr().addr() - element.as_ptr().addr();
+                    xml_reference = Some((offset, raw.len()));
+                }
+                continue;
+            }
+            let namespace = match expanded {
+                Ok(value) if value.is_empty() && prefix.is_none() => Namespace::None,
+                Ok(value) if !value.is_empty() => Namespace::Resolved(value.into_owned()),
+                Ok(_) | Err(_) => Namespace::Unresolved,
+            };
+            self.bindings.push(Binding {
+                depth,
+                prefix: prefix.map(Box::from),
+                namespace,
+            });
+        }
+        xml_reference
+    }
+
+    fn leave(&mut self, depth: usize) {
+        while self
+            .bindings
+            .last()
+            .is_some_and(|binding| binding.depth == depth)
+        {
+            self.bindings.pop();
+        }
+    }
+
+    fn resolve(&self, name: QName<'_>) -> Namespace<&str> {
+        let prefix = name.prefix().map(Prefix::into_inner);
+        if let Some(binding) = self
+            .bindings
+            .iter()
+            .rev()
+            .find(|b| b.prefix.as_deref() == prefix)
+        {
+            return match &binding.namespace {
+                Namespace::None => Namespace::None,
+                Namespace::Resolved(uri) => Namespace::Resolved(uri),
+                Namespace::Unresolved => Namespace::Unresolved,
+            };
+        }
+        match prefix {
+            None => Namespace::None,
+            Some("xml") => Namespace::Resolved(XML_NAMESPACE),
+            Some("xmlns") => Namespace::Resolved("http://www.w3.org/2000/xmlns/"),
+            Some(_) => Namespace::Unresolved,
+        }
+    }
+
+    fn admits(&mut self, name: QName<'_>, is_root: bool) -> bool {
+        let namespace = self.resolve(name);
+        if is_root {
+            self.root_namespace = match namespace {
+                Namespace::Resolved(uri) => Some(uri.into()),
+                Namespace::None | Namespace::Unresolved => None,
+            };
+            return true;
+        }
+        match namespace {
+            Namespace::None => true,
+            Namespace::Resolved(uri) => {
+                Some(uri) == self.root_namespace.as_deref()
+                    || matches!(uri, S3_NAMESPACE | S3_NAMESPACE_WITHOUT_SLASH)
+            }
+            Namespace::Unresolved => false,
+        }
+    }
+}
+
+/// Whether a document type declaration (the text between `<!DOCTYPE` and `>`)
+/// has an internal subset: a `[` outside a quoted literal.
+fn has_internal_subset(declaration: &str) -> bool {
+    let mut quote = None;
+    for c in declaration.chars() {
+        match (quote, c) {
+            (None, '"' | '\'') => quote = Some(c),
+            (Some(open), _) if open == c => quote = None,
+            (None, '[') => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+fn read_xml_event<'a>(
+    reader: &mut quick_xml::Reader<&'a [u8]>,
+) -> Result<Event<'a>, quick_xml::DeError> {
+    let event = reader
+        .read_event()
+        .map_err(|e| quick_xml::DeError::Custom(e.to_string()))?;
+    if let Event::DocType(declaration) = &event
+        && has_internal_subset(declaration.as_ref())
+    {
+        return Err(quick_xml::DeError::Custom(
+            "a document type declaration with an internal subset is not an S3 answer".to_string(),
+        ));
+    }
+    Ok(event)
+}
+
+fn xml_position(reader: &quick_xml::Reader<&[u8]>) -> Result<usize, quick_xml::DeError> {
+    usize::try_from(reader.buffer_position()).map_err(|e| quick_xml::DeError::Custom(e.to_string()))
+}
+
+/// Scan just the structure of an ignored subtree. Leave an unknown one-byte
+/// wrapper with no contents, so even serde's list lookahead cannot resolve
+/// declarations inside it.
+fn skip_foreign(reader: &mut quick_xml::Reader<&[u8]>) -> Result<(), quick_xml::DeError> {
+    let mut depth = 1;
+    while depth != 0 {
+        match read_xml_event(reader)? {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth -= 1,
+            Event::Eof => return Err(quick_xml::DeError::UnexpectedEof),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The document must have exactly one element, named `root`.
+fn one_document(root: &str, top_level: &[String]) -> std::result::Result<(), quick_xml::DeError> {
+    let custom = |message: String| quick_xml::DeError::Custom(message);
+    match top_level {
+        [found] if found == root => Ok(()),
+        [found] => Err(custom(format!(
             "expected a <{root}> document, got <{found}>"
         ))),
-        [] => Err(quick_xml::DeError::Custom(format!(
+        [] => Err(custom(format!(
             "expected a <{root}> document, got no element"
         ))),
-        found => Err(quick_xml::DeError::Custom(format!(
+        found => Err(custom(format!(
             "expected one <{root}> document, got {}: <{}>",
             found.len(),
             found.join(">, <")
         ))),
     }
+}
+
+/// Resolve the namespaces of an S3 answer, so that only its own vocabulary fills
+/// the fields of a response.
+///
+/// The deserializer matches element names without their namespace, so
+/// `<x:IsTruncated xmlns:x="urn:unrelated">` would fill `IsTruncated`. The
+/// vocabulary is the document element's namespace, no namespace, and the two
+/// spellings of the S3 namespace in AWS's examples. The document element is
+/// never refused for its namespace. Other elements are skipped as unknown
+/// fields, without resolving their descendants. Unresolved bindings are not
+/// compared; resolved bindings are compared after references are expanded.
+///
+/// A document type declaration with an internal subset is an error: it can give
+/// an element a namespace that is not written on it, and no S3 answer has one.
+/// A leading byte order mark is dropped, as the XML reader does, so that the
+/// positions it reports are those of the text that is rewritten.
+///
+/// With `root`, the document must also have exactly one element, with that
+/// name, and no text outside it. Without `root`, scan only through the first
+/// complete element, as the direct deserializer did in 0.29.0.
+///
+/// The text is borrowed unless an element or an explicit `xml` binding needed rewriting.
+fn s3_vocabulary<'a>(
+    body: &'a str,
+    root: Option<&str>,
+) -> std::result::Result<Cow<'a, str>, quick_xml::DeError> {
+    let custom = |message: String| quick_xml::DeError::Custom(message);
+    let outside = |root: Option<&str>| {
+        custom(format!(
+            "expected a <{}> document, got text outside it",
+            root.unwrap_or("S3")
+        ))
+    };
+
+    let body = body.strip_prefix('\u{feff}').unwrap_or(body);
+    let mut reader = quick_xml::Reader::from_str(body);
+    let mut rewrite = Rewrite::new(body);
+    let mut vocabulary = Vocabulary::default();
+    // The name of every top-level element, when there is a document element
+    // name to check them against: a document has exactly one.
+    let mut top_level = Vec::new();
+    let mut is_first = true;
+    let mut depth = 0_usize;
+    while root.is_some() || is_first || depth != 0 {
+        let at = xml_position(&reader)?;
+        let event = read_xml_event(&mut reader)?;
+        match event {
+            Event::Start(ref element) | Event::Empty(ref element) => {
+                let is_start = matches!(event, Event::Start(_));
+                let is_root = depth == 0 && is_first;
+                is_first = false;
+                if depth == 0 && root.is_some() {
+                    top_level.push(element.local_name().as_ref().to_string());
+                }
+                let xml_reference = vocabulary.enter(element, depth);
+                if vocabulary.admits(element.name(), is_root) {
+                    if let Some((offset, len)) = xml_reference {
+                        rewrite.replace(at + 1 + offset, len, XML_NAMESPACE)?;
+                    }
+                    if is_start {
+                        depth += 1;
+                    } else {
+                        vocabulary.leave(depth);
+                    }
+                } else {
+                    vocabulary.leave(depth);
+                    if is_start {
+                        skip_foreign(&mut reader)?;
+                    }
+                    let end = xml_position(&reader)?;
+                    let placeholder = if is_start { "<_></_>" } else { "<_/>" };
+                    rewrite.replace(at, end - at, placeholder)?;
+                }
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                vocabulary.leave(depth);
+            }
+            Event::Decl(declaration) => {
+                // Keep declaration diagnostics in the typed pass, as before.
+                if let Ok(version) = declaration.xml_version() {
+                    vocabulary.xml_version = version;
+                }
+            }
+            Event::Eof => break,
+            // Text outside the document element: not a document (an error message
+            // appended by something in between, for example).
+            Event::Text(ref text) if depth == 0 && root.is_some() => {
+                let text: &str = text.as_ref();
+                if !text
+                    .trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                    .is_empty()
+                {
+                    return Err(outside(root));
+                }
+            }
+            Event::CData(_) | Event::GeneralRef(_) if depth == 0 && root.is_some() => {
+                return Err(outside(root));
+            }
+            _ => {}
+        }
+    }
+    if let Some(root) = root {
+        one_document(root, &top_level)?;
+    }
+    Ok(rewrite.finish())
+}
+
+/// Parse an S3 answer whose document element must be `root`.
+///
+/// The deserializer doesn't look at the name of the document element, so any XML
+/// with the fields a struct needs would pass for it. That matters for the answers
+/// that confirm something was stored: another document with an `<ETag>` must not
+/// be taken for the completion of a multipart upload. Only the S3 vocabulary
+/// fills a field (see [`s3_vocabulary`]).
+///
+/// # Errors
+///
+/// Will return `Err` if the document element is not `root`, the document has a
+/// document type with an internal subset, or it can't be parsed into `T`
+pub(crate) fn from_xml_root<T: serde::de::DeserializeOwned>(
+    body: &str,
+    root: &str,
+) -> std::result::Result<T, quick_xml::DeError> {
+    quick_xml::de::from_str(&s3_vocabulary(body, Some(root))?)
+}
+
+/// Parse an S3 answer, without a name for its document element: only the S3
+/// vocabulary fills a field (see [`s3_vocabulary`]). Bytes after the document
+/// element are left to the deserializer.
+///
+/// # Errors
+///
+/// Will return `Err` if the scanned XML has a document type with an internal
+/// subset, or the response can't be parsed into `T`.
+pub(crate) fn from_s3_xml<T: serde::de::DeserializeOwned>(
+    body: &str,
+) -> std::result::Result<T, quick_xml::DeError> {
+    quick_xml::de::from_str(&s3_vocabulary(body, None)?)
 }
 
 #[derive(Deserialize, Debug)]

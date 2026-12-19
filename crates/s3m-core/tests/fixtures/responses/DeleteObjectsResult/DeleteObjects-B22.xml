@@ -1,0 +1,12 @@
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <Deleted>
+        <DeleteMarker>true</DeleteMarker>
+        <DeleteMarkerVersionId>4_z6145af89f355ac2f74ed0c1b_f401a918cd72e68af_d20220128_m234522_c004_v0402003_t0046</DeleteMarkerVersionId>
+        <Key>object-1</Key>
+    </Deleted>
+    <Deleted>
+        <DeleteMarker>true</DeleteMarker>
+        <DeleteMarkerVersionId>4_z6145af89f355ac2f74ed0c1b_f401a918cd72e68b0_d20220128_m234522_c004_v0402002_t0049</DeleteMarkerVersionId>
+        <Key>object-2</Key>
+    </Deleted>
+</DeleteResult>

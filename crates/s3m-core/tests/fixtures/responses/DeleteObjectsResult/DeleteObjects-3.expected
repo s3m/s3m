@@ -1,0 +1,1 @@
+Ok(DeleteObjectsResult { deleted: [DeletedObject { key: "sample1.txt", version_id: None, delete_marker: false }], errors: [DeleteError { key: "sample2.txt", version_id: None, code: "AccessDenied", message: "Access Denied" }] })

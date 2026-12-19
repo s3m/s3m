@@ -606,6 +606,9 @@ mod deleteobject_tests;
 mod etag_tests;
 
 #[cfg(test)]
+mod vocabulary_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

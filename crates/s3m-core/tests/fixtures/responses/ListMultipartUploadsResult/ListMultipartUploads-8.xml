@@ -1,0 +1,20 @@
+<ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Bucket>example-bucket</Bucket>
+  <KeyMarker/>
+  <UploadIdMarker/>
+  <NextKeyMarker/>
+  <NextUploadIdMarker/>
+  <Delimiter>/</Delimiter>
+  <Prefix>photos/2006/</Prefix>
+  <MaxUploads>1000</MaxUploads>
+  <IsTruncated>false</IsTruncated>
+  <CommonPrefixes>
+    <Prefix>photos/2006/February/</Prefix>
+  </CommonPrefixes>
+  <CommonPrefixes>
+    <Prefix>photos/2006/January/</Prefix>
+  </CommonPrefixes>
+  <CommonPrefixes>
+    <Prefix>photos/2006/March/</Prefix>
+  </CommonPrefixes>
+</ListMultipartUploadsResult>

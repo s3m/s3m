@@ -1,0 +1,6 @@
+<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Deleted>
+    <Key>SampleDocument.txt</Key>
+    <VersionId>OYcLXagmS.WaD..oyH4KRguB95_YhLs7</VersionId>
+  </Deleted>
+</DeleteResult>

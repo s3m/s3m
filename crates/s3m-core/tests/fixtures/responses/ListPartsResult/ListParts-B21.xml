@@ -1,0 +1,24 @@
+<ListPartsResult>
+    <Bucket>metadaddy-test</Bucket>
+    <Key>multi123</Key>
+    <UploadId>4_z0145cfc9e3f5ec0f74ed0c1b_f22652c66b7873274_d20230831_m185108_c004_v0402018_t0044_u01693507868189</UploadId>
+    <PartNumberMarker>0</PartNumberMarker>
+    <NextPartNumberMarker>1</NextPartNumberMarker>
+    <MaxParts>1000</MaxParts>
+    <IsTruncated>false</IsTruncated>
+    <Part>
+        <ETag>"85f30635602dc09bd85957a6e82a2c21"</ETag>
+        <LastModified>2023-08-31T18:54:55.693Z</LastModified>
+        <PartNumber>1</PartNumber>
+        <Size>11</Size>
+    </Part>
+    <Initiator>
+        <ID>15f935cf4dcb</ID>
+        <DisplayName></DisplayName>
+    </Initiator>
+    <Owner>
+        <ID>15f935cf4dcb</ID>
+        <DisplayName></DisplayName>
+    </Owner>
+    <StorageClass>STANDARD</StorageClass>
+</ListPartsResult>

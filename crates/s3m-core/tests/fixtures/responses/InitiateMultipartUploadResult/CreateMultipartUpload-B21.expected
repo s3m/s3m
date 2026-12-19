@@ -1,0 +1,1 @@
+Ok(InitiateMultipartUploadResult { bucket: "my-bucket-name", key: "object-1", upload_id: "4_z6145af89f355ac2f74ed0c1b_f2025e1f1817e0030_d20220128_m233615_c004_v0402000_t0048" })

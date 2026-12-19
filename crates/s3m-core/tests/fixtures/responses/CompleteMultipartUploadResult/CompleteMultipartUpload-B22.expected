@@ -1,0 +1,1 @@
+Ok(CompleteMultipartUploadResult { location: "/my-bucket-name/object-1", bucket: "my-bucket-name", key: "object-1", e_tag: "\"3729bf569924c845dfe90bfe6281a9ff-1\"", checksum_crc32: None, checksum_crc32c: None, checksum_sha1: None, checksum_sha256: None, headers: {} })

@@ -1,0 +1,15 @@
+<ListAllMyBucketsResult>
+   <Buckets>
+      <Bucket>
+         <CreationDate>2019-12-11T23:32:47+00:00</CreationDate>
+         <Name>amzn-s3-demo-bucket</Name>
+      </Bucket>
+      <Bucket>
+         <CreationDate>2019-11-10T23:32:13+00:00</CreationDate>
+         <Name>amzn-s3-demo-bucket1</Name>
+      </Bucket>
+   </Buckets>
+   <Owner>
+      <ID>AIDACKCEVSQ6C2EXAMPLE</ID>
+   </Owner>  
+</ListAllMyBucketsResult>

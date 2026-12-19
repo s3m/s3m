@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><ListBucketResult xmlns:p="urn:notes" xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><p:Name xmlns:p="http://s3.amazonaws.com/doc/2006-03-01/">s3m-test</p:Name><IsTruncated>false</IsTruncated><MaxKeys>1000</MaxKeys><KeyCount>0</KeyCount></ListBucketResult>

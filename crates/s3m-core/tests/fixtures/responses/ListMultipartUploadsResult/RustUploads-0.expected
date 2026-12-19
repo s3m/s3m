@@ -1,0 +1,1 @@
+Ok(ListMultipartUploadsResult { bucket: "corpus", key_marker: None, upload_id_marker: None, next_key_marker: None, prefix: Some(""), delimiter: None, next_upload_id_marker: None, max_uploads: 1000, is_truncated: false, upload: None, common_prefixes: None, encoding_type: None })

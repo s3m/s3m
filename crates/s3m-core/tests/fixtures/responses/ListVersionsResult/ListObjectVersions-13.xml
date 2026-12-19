@@ -1,0 +1,30 @@
+<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <Name>mvbucketwithversionon1</Name>
+  <Prefix></Prefix>
+  <KeyMarker></KeyMarker>
+  <VersionIdMarker></VersionIdMarker>
+  <MaxKeys>1000</MaxKeys>
+  <Delimiter>/</Delimiter>
+  <IsTruncated>false</IsTruncated>
+  
+  <Version>
+    <Key>Sample.jpg</Key>
+    <VersionId>toxMzQlBsGyGCz1YuMWMp90cdXLzqOCH</VersionId>
+    <IsLatest>true</IsLatest>
+    <LastModified>2011-02-02T18:46:20.000Z</LastModified>
+    <ETag>"3305f2cfc46c0f04559748bb039d69ae"</ETag>
+    <Size>3191</Size>
+    <Owner>
+      <ID>852b113e7a2f25102679df27bb0ae12b3f85be6f290b936c4393484be31bebcc</ID>
+      <DisplayName>display-name</DisplayName>
+    </Owner>
+    <StorageClass>STANDARD</StorageClass>
+  </Version>
+ 
+  <CommonPrefixes>
+    <Prefix>photos/</Prefix>
+  </CommonPrefixes>
+  <CommonPrefixes>
+    <Prefix>videos/</Prefix>
+  </CommonPrefixes>
+</ListVersionsResult>

@@ -1,0 +1,1 @@
+Ok(ListPartsResult { bucket: "metadaddy-test", key: "multi123", upload_id: "4_z0145cfc9e3f5ec0f74ed0c1b_f22652c66b7873274_d20230831_m185108_c004_v0402018_t0044_u01693507868189", next_part_number_marker: Some("1"), is_truncated: false, part: Some([ListedPart { part_number: 1, etag: "\"85f30635602dc09bd85957a6e82a2c21\"", size: 11 }]) })

@@ -1,0 +1,4 @@
+<Retention xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <Mode>COMPLIANCE</Mode>
+    <RetainUntilDate>2022-02-02T23:56:06.538Z</RetainUntilDate>
+</Retention>

@@ -1,0 +1,6 @@
+<CompleteMultipartUploadResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <Bucket>my-bucket-name</Bucket>
+    <ETag>"3729bf569924c845dfe90bfe6281a9ff-1"</ETag>
+    <Key>object-1</Key>
+    <Location>/my-bucket-name/object-1</Location>
+</CompleteMultipartUploadResult>

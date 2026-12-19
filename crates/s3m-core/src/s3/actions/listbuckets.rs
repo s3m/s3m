@@ -1,10 +1,9 @@
 use crate::s3::error::Result;
 use crate::{
     s3::actions::{Action, body, response_error},
-    s3::responses::ListAllMyBucketsResult,
+    s3::responses::{ListAllMyBucketsResult, from_s3_xml},
     s3::{S3, request, tools},
 };
-use quick_xml::de::from_str;
 use reqwest::Method;
 use std::collections::BTreeMap;
 
@@ -43,7 +42,7 @@ impl ListBuckets {
         .await?;
         if response.status().is_success() {
             let buckets: ListAllMyBucketsResult =
-                from_str(&body::text_within(response, body::BUCKETS_LIMIT).await?)?;
+                from_s3_xml(&body::text_within(response, body::BUCKETS_LIMIT).await?)?;
             Ok(buckets)
         } else {
             Err(response_error(response).await)

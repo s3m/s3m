@@ -1,0 +1,16 @@
+<ListAllMyBucketsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+    <Owner>
+        <ID>15f935cf4dcb</ID>
+        <DisplayName></DisplayName>
+    </Owner>
+    <Buckets>
+        <Bucket>
+            <Name>metadaddy-test</Name>
+            <CreationDate>2022-01-04T22:52:35.669Z</CreationDate>
+        </Bucket>
+        <Bucket>
+            <Name>metadaddy-synology</Name>
+            <CreationDate>2022-01-25T04:23:07.343Z</CreationDate>
+        </Bucket>
+    </Buckets>
+</ListAllMyBucketsResult>

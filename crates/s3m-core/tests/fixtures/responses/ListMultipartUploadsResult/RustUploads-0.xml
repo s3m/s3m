@@ -1,0 +1,1 @@
+<?xml version="1.0" encoding="UTF-8"?><ListMultipartUploadsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Bucket>corpus</Bucket><IsTruncated>false</IsTruncated><MaxUploads>1000</MaxUploads><Prefix></Prefix></ListMultipartUploadsResult>
