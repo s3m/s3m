@@ -182,6 +182,7 @@ until=$(date -u -d '+15 minutes' +%Y-%m-%dT%H:%M:%SZ)
 lock=(--object-lock-mode GOVERNANCE --retain-until "$until")
 
 echo "AWS checks under $target/$prefix/"
+"$(dirname "$bin")/examples/core_check" aws "$config" "$host" "$bucket" "$prefix"
 
 # Plain uploads send Content-MD5.
 output=$(upload small-plain.bin "$work/small.bin" 2>&1) || fail "small-plain.bin: $output"

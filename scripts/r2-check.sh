@@ -91,6 +91,7 @@ head -c 12582912 /dev/urandom >"$work/big.bin"
 part=(--buffer 5242880)
 
 echo "R2 checks under $target/$prefix/"
+S3M_CORE_CHECK_CREATED=$created "$(dirname "$bin")/examples/core_check" r2 "$config" "$host" "$bucket" "$prefix"
 
 # Without --checksum, uploads send Content-MD5.
 output=$(upload small-plain.bin "$work/small.bin") || fail "small-plain.bin: $output"

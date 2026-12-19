@@ -66,7 +66,7 @@ jobs:
 
       - name: Build s3m
         if: steps.secrets.outputs.present == 'true'
-        run: cargo build --locked --bin s3m
+        run: cargo build --locked --bin s3m --example core_check
 
       # JSON strings are valid YAML, so any character in a secret survives intact.
       - name: Write the s3m config
