@@ -1,9 +1,10 @@
-use crate::s3::error::Result;
+use crate::s3::error::{Error, Result};
 use crate::{
     s3::actions::{Action, response_error, response_text},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
+use reqwest::header::HeaderMap;
 use std::collections::BTreeMap;
 
 /// Outcome of a [`DeleteObject`] request.
@@ -74,13 +75,14 @@ impl<'a> DeleteObject<'a> {
         .await?;
 
         if response.status().is_success() {
-            // Two different versions, or flags, name no one deleted version.
+            // Two versions, or flags, name no one deleted version: so does
+            // one field given twice (#134).
             let headers = response.headers();
-            let marker_flag = response_text(headers, "x-amz-delete-marker", "DeleteObject")?
+            let marker_flag = response_text_once(headers, "x-amz-delete-marker")?
                 .map(|v| v.eq_ignore_ascii_case("true"));
             let delete_marker = marker_flag == Some(true);
-            let version_id = response_text(headers, "x-amz-version-id", "DeleteObject")?
-                .map(ToString::to_string);
+            let version_id =
+                response_text_once(headers, "x-amz-version-id")?.map(ToString::to_string);
             Ok(DeleteObjectOutput {
                 delete_marker,
                 version_id,
@@ -90,6 +92,25 @@ impl<'a> DeleteObject<'a> {
             Err(response_error(response).await)
         }
     }
+}
+
+/// The one value of the response header `name` of a delete, if any. A delete
+/// names one version, or one delete marker, or neither, so an answer that
+/// gives a field twice names no one deleted version — the same value twice
+/// included, which [`response_text`] takes as that value where a repeated
+/// field contradicts nothing (#134). The value itself is read and checked by
+/// [`response_text`].
+///
+/// # Errors
+/// Returns [`Error::Other`] when the field is given twice, and what
+/// [`response_text`] refuses in a value.
+fn response_text_once<'h>(headers: &'h HeaderMap, name: &str) -> Result<Option<&'h str>> {
+    if headers.get_all(name).iter().nth(1).is_some() {
+        return Err(Error::Other(format!(
+            "DeleteObject answered with more than one {name}"
+        )));
+    }
+    response_text(headers, name, "DeleteObject")
 }
 
 // https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObject.html

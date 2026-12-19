@@ -600,6 +600,9 @@ pub(crate) fn api_error(
 }
 
 #[cfg(test)]
+mod deleteobject_tests;
+
+#[cfg(test)]
 mod etag_tests;
 
 #[cfg(test)]
