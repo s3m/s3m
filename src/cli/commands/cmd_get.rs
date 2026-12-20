@@ -39,8 +39,8 @@ pub fn command() -> Command {
         .arg(
             Arg::new("versions")
                 .long("versions")
-                .help("List all versions of an object (path/file will be used as prefix)")
-                .long_help("List all known versions for the object key prefix instead of downloading the object.")
+                .help("List object versions and delete markers for the key prefix")
+                .long_help("List versions and delete markers for the object key prefix instead of downloading the object. Text shows delete markers as separate rows in service order and labels the current entry (latest).")
                 .num_args(0),
         )
         .arg(
@@ -53,6 +53,7 @@ pub fn command() -> Command {
         .arg(
             Arg::new("json")
                 .help("Emit machine-readable JSON output for metadata or version listing")
+                .long_help("Emit machine-readable JSON for metadata or version listing. With --versions, delete_markers is always present (an empty array if there are none).")
                 .long("json")
                 .num_args(0),
         )

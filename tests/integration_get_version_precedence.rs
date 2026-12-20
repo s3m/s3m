@@ -44,7 +44,8 @@ fn versions_with_version_id_keeps_listing_precedence_and_creates_no_file() -> Re
             {"key": "dir/data.bin", "version_id": "v-old", "is_latest": false,
              "last_modified": "2026-03-13T08:00:00Z", "size_bytes": 7,
              "etag": "old", "storage_class": "STANDARD"}
-        ]
+        ],
+        "delete_markers": []
     });
     for flags in [
         vec!["--version", "v-old", "--versions", "--json"],

@@ -1,6 +1,6 @@
 use crate::{
     cli::{actions::Action, globals::GlobalArgs, progressbar::Bar, time},
-    s3::{S3, actions},
+    s3::{S3, actions, responses::VersionEntry},
     stream::{cipher_from_key, decrypt_chunk, parse_nonce_header},
 };
 use aead_stream::DecryptorBE32;
@@ -51,6 +51,15 @@ struct VersionsJsonOutput {
     bucket: Option<String>,
     key_prefix: String,
     versions: Vec<VersionJsonEntry>,
+    delete_markers: Vec<DeleteMarkerJsonEntry>,
+}
+
+#[derive(Debug, Serialize, PartialEq, Eq)]
+struct DeleteMarkerJsonEntry {
+    key: String,
+    version_id: String,
+    is_latest: bool,
+    last_modified: String,
 }
 
 #[derive(Debug, Serialize, PartialEq, Eq)]
@@ -372,18 +381,18 @@ async fn handle_metadata(s3: &S3, key: &str, version: Option<String>, json: bool
     Ok(())
 }
 
-/// Every version under the key prefix: the listing is followed until its last page.
-async fn list_versions(s3: &S3, key: &str) -> Result<Vec<crate::s3::responses::Version>> {
-    let mut versions = Vec::new();
+/// Every version and marker under the key prefix, in response order.
+async fn list_versions(s3: &S3, key: &str) -> Result<Vec<VersionEntry>> {
+    let mut entries = Vec::new();
     let mut action = actions::ListObjectVersions::new(key);
     // Every page start asked for so far: a listing that comes back to one would never
     // end.
     let mut asked = std::collections::HashSet::new();
     loop {
-        let page = action.request(s3).await?;
-        versions.extend(page.versions);
+        let page = action.request_ordered(s3).await?;
+        entries.extend(page.entries);
         if !page.is_truncated {
-            return Ok(versions);
+            return Ok(entries);
         }
 
         // A truncated page must say where the next one starts, and move on: asking
@@ -408,51 +417,85 @@ async fn list_versions(s3: &S3, key: &str) -> Result<Vec<crate::s3::responses::V
 }
 
 async fn handle_versions(s3: &S3, key: &str, json: bool) -> Result<()> {
-    let versions = list_versions(s3, key).await?;
+    let entries = list_versions(s3, key).await?;
 
     if json {
         println!(
             "{}",
-            serde_json::to_string_pretty(&VersionsJsonOutput {
-                bucket: s3.bucket().map(str::to_string),
-                key_prefix: key.to_string(),
-                versions: versions
-                    .into_iter()
-                    .map(|version| VersionJsonEntry {
-                        key: version.key,
-                        version_id: version.version_id,
-                        is_latest: version.is_latest,
-                        last_modified: version.last_modified,
-                        size_bytes: version.size,
-                        etag: version.e_tag,
-                        storage_class: version.storage_class,
-                    })
-                    .collect(),
-            })?
+            serde_json::to_string_pretty(&versions_json_output(s3, key, entries))?
         );
         return Ok(());
     }
 
-    if versions.is_empty() {
+    if entries.is_empty() {
         println!("No versions found for key: {key}");
         return Ok(());
     }
 
-    for version in versions {
-        let last_modified = time::parse_rfc3339(&version.last_modified)?;
-        println!(
-            "{} {:>10} {:<} ID: {}",
-            format!("[{}]", time::display(last_modified)).green(),
-            ByteSize(version.size).to_string().yellow(),
-            if version.is_latest {
-                format!("{} (latest)", version.key)
-            } else {
-                version.key.clone()
-            },
-            version.version_id
-        );
+    for entry in entries {
+        print_version_entry(entry)?;
     }
 
+    Ok(())
+}
+
+fn versions_json_output(s3: &S3, key: &str, entries: Vec<VersionEntry>) -> VersionsJsonOutput {
+    let mut output = VersionsJsonOutput {
+        bucket: s3.bucket().map(str::to_string),
+        key_prefix: key.to_string(),
+        versions: Vec::new(),
+        delete_markers: Vec::new(),
+    };
+    for entry in entries {
+        match entry {
+            VersionEntry::Version(version) => {
+                output.versions.push(VersionJsonEntry {
+                    key: version.key,
+                    version_id: version.version_id,
+                    is_latest: version.is_latest,
+                    last_modified: version.last_modified,
+                    size_bytes: version.size,
+                    etag: version.e_tag,
+                    storage_class: version.storage_class,
+                });
+            }
+            VersionEntry::DeleteMarker(marker) => {
+                output.delete_markers.push(DeleteMarkerJsonEntry {
+                    key: marker.key,
+                    version_id: marker.version_id,
+                    is_latest: marker.is_latest,
+                    last_modified: marker.last_modified,
+                });
+            }
+        }
+    }
+    output
+}
+
+fn print_version_entry(entry: VersionEntry) -> Result<()> {
+    let (key, id, latest, date, label) = match entry {
+        VersionEntry::Version(version) => (
+            version.key,
+            version.version_id,
+            version.is_latest,
+            time::display(time::parse_rfc3339(&version.last_modified)?),
+            ByteSize(version.size).to_string().yellow(),
+        ),
+        VersionEntry::DeleteMarker(marker) => (
+            marker.key,
+            marker.version_id,
+            marker.is_latest,
+            if marker.last_modified.is_empty() {
+                "-".to_string()
+            } else {
+                time::display(time::parse_rfc3339(&marker.last_modified)?)
+            },
+            "delete marker".yellow(),
+        ),
+    };
+    let date = format!("[{date}]").green();
+    let latest = if latest { " (latest)" } else { "" };
+    println!("{date} {label:>10} {key}{latest} ID: {id}");
     Ok(())
 }
 

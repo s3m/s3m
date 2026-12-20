@@ -1387,11 +1387,20 @@ fn versions_body(entries: &[(&str, bool, &str, u64)]) -> String {
 }
 
 fn versions_page(version_id: &str, next: Option<(&str, &str)>) -> String {
+    versions_result(
+        &format!(
+            r#"<Version><Key>dir/data.bin</Key><VersionId>{version_id}</VersionId><IsLatest>false</IsLatest><LastModified>2026-03-14T08:00:00.000Z</LastModified><ETag>"e"</ETag><Size>7</Size><StorageClass>STANDARD</StorageClass></Version>"#
+        ),
+        next,
+    )
+}
+
+fn versions_result(entries: &str, next: Option<(&str, &str)>) -> String {
     let markers = next.map_or_else(String::new, |(key, version)| {
         format!("<NextKeyMarker>{key}</NextKeyMarker><NextVersionIdMarker>{version}</NextVersionIdMarker>")
     });
     format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>bucket</Name><Prefix>dir/data.bin</Prefix><KeyMarker></KeyMarker><MaxKeys>1</MaxKeys><IsTruncated>{}</IsTruncated>{markers}<Version><Key>dir/data.bin</Key><VersionId>{version_id}</VersionId><IsLatest>false</IsLatest><LastModified>2026-03-14T08:00:00.000Z</LastModified><ETag>"e"</ETag><Size>7</Size><StorageClass>STANDARD</StorageClass></Version></ListVersionsResult>"#,
+        r#"<?xml version="1.0" encoding="UTF-8"?><ListVersionsResult><Name>bucket</Name><Prefix>dir/data.bin</Prefix><KeyMarker></KeyMarker><MaxKeys>1</MaxKeys><IsTruncated>{}</IsTruncated>{markers}{entries}</ListVersionsResult>"#,
         next.is_some()
     )
 }
@@ -1478,8 +1487,74 @@ fn get_versions_accepts_interleaved_delete_markers() -> Result<()> {
         .lines()
         .filter_map(|line| line.rsplit_once("ID: ").map(|(_, id)| id))
         .collect();
-    assert_eq!(ids, ["v5", "v3", "v1"], "{text_out}");
+    assert_eq!(ids, ["v5", "v4", "v3", "v2", "v1"], "{text_out}");
     list.assert();
+    Ok(())
+}
+
+#[test]
+fn get_versions_lists_current_delete_marker_and_follows_its_cursor() -> Result<()> {
+    let mut server = Server::new();
+    let current = "<DeleteMarker><Key>dir/data.bin</Key><VersionId>m2</VersionId>\
+        <IsLatest>true</IsLatest><LastModified>2026-03-15T10:05:06.123+02:00</LastModified>\
+        </DeleteMarker>";
+    let old = "<DeleteMarker><Key>dir/data.bin</Key><VersionId>m0</VersionId>\
+        <IsLatest>false</IsLatest><LastModified>2026-03-13T07:00:00Z</LastModified>\
+        </DeleteMarker>";
+    let pages = [
+        versions_mock(
+            &mut server,
+            &[],
+            versions_result(current, Some(("dir/data.bin", "m2"))),
+        )
+        .expect(2)
+        .create(),
+        versions_mock(
+            &mut server,
+            &[("key-marker", "dir/data.bin"), ("version-id-marker", "m2")],
+            versions_page("v1", Some(("dir/data.bin", "v1"))),
+        )
+        .expect(2)
+        .create(),
+        versions_mock(
+            &mut server,
+            &[("key-marker", "dir/data.bin"), ("version-id-marker", "v1")],
+            versions_result(old, None),
+        )
+        .expect(2)
+        .create(),
+    ];
+    let cli = Cli::new(&server.url())?;
+
+    let args = ["get", OBJECT, "--versions"];
+    let text = expect_exit(&cli.run(&args)?, 0, &args)?;
+    assert_eq!(
+        text,
+        "[2026-03-15 08:05:06 UTC] delete marker dir/data.bin (latest) ID: m2\n\
+         [2026-03-14 08:00:00 UTC]        7 B dir/data.bin ID: v1\n\
+         [2026-03-13 07:00:00 UTC] delete marker dir/data.bin ID: m0\n"
+    );
+    let args = ["get", OBJECT, "--versions", "--json"];
+    let output = expect_exit(&cli.run(&args)?, 0, &args)?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&output)?,
+        json!({
+            "bucket": "bucket",
+            "key_prefix": "dir/data.bin",
+            "versions": [
+                {"key": "dir/data.bin", "version_id": "v1", "is_latest": false,
+                 "last_modified": "2026-03-14T08:00:00.000Z", "size_bytes": 7,
+                 "etag": "\"e\"", "storage_class": "STANDARD"}
+            ],
+            "delete_markers": [
+                {"key": "dir/data.bin", "version_id": "m2", "is_latest": true,
+                 "last_modified": "2026-03-15T10:05:06.123+02:00"},
+                {"key": "dir/data.bin", "version_id": "m0", "is_latest": false,
+                 "last_modified": "2026-03-13T07:00:00Z"}
+            ]
+        })
+    );
+    assert_all(&pages);
     Ok(())
 }
 
@@ -1651,7 +1726,8 @@ fn get_versions_accepts_a_listing_without_optional_elements() -> Result<()> {
             "key_prefix": "dir/data.bin",
             "versions": [
                 {"key": "dir/data.bin", "version_id": "v1", "is_latest": true, "last_modified": "2026-03-14T08:00:00.000Z", "size_bytes": 42, "etag": "", "storage_class": ""}
-            ]
+            ],
+            "delete_markers": []
         })
     );
     list.assert();
@@ -1691,7 +1767,8 @@ fn get_versions_lists_every_version_as_text_and_json() -> Result<()> {
             "versions": [
                 {"key": "dir/data.bin", "version_id": "v2", "is_latest": true, "last_modified": "2026-03-14T08:00:00.000Z", "size_bytes": 42, "etag": "\"e-v2\"", "storage_class": "STANDARD"},
                 {"key": "dir/data.bin", "version_id": "v1", "is_latest": false, "last_modified": "2026-03-13T07:00:00.000Z", "size_bytes": 7, "etag": "\"e-v1\"", "storage_class": "STANDARD"}
-            ]
+            ],
+            "delete_markers": []
         })
     );
     assert_eq!(cli.work_entries()?, Vec::<String>::new());

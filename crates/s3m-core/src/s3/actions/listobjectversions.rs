@@ -1,10 +1,11 @@
 use crate::s3::error::Result;
 use crate::{
     s3::actions::{Action, body, response_error},
-    s3::responses::{ListVersionsResult, from_xml_root},
+    s3::responses::{ListVersionsResult, OrderedListVersionsResult, from_xml_root},
     s3::{S3, request, tools},
 };
 use reqwest::Method;
+use serde::de::DeserializeOwned;
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -31,6 +32,19 @@ impl<'a> ListObjectVersions<'a> {
     ///
     /// Will return `Err` if can not make the request
     pub async fn request(&self, s3: &S3) -> Result<ListVersionsResult> {
+        self.request_page(s3).await
+    }
+
+    /// Fetch a version listing page without separating versions from delete markers.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request fails or the response cannot be parsed.
+    pub async fn request_ordered(&self, s3: &S3) -> Result<OrderedListVersionsResult> {
+        self.request_page(s3).await
+    }
+
+    async fn request_page<T: DeserializeOwned>(&self, s3: &S3) -> Result<T> {
         let (url, headers) = &self.sign(s3, tools::sha256_digest("").as_ref(), None, None)?;
 
         let response = request::send_request(
@@ -45,19 +59,17 @@ impl<'a> ListObjectVersions<'a> {
         .await?;
 
         if response.status().is_success() {
-            let objects: ListVersionsResult = from_xml_root(
+            Ok(from_xml_root(
                 &body::text_within(response, body::XML_LIMIT).await?,
                 "ListVersionsResult",
-            )?;
-
-            Ok(objects)
+            )?)
         } else {
             Err(response_error(response).await)
         }
     }
 }
 
-// https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectsV2.html
+// https://docs.aws.amazon.com/AmazonS3/latest/API/API_ListObjectVersions.html
 impl Action for ListObjectVersions<'_> {
     fn http_method(&self) -> Result<Method> {
         Ok(Method::from_bytes(b"GET")?)
@@ -76,7 +88,7 @@ impl Action for ListObjectVersions<'_> {
         // URL query_pairs
         let mut map: BTreeMap<&str, &str> = BTreeMap::new();
 
-        // list-type parameter that indicates version 2 of the API
+        // `versions` selects the ListObjectVersions operation.
         map.insert("versions", "");
 
         // prefix parameter
@@ -105,6 +117,7 @@ impl Action for ListObjectVersions<'_> {
 mod tests {
     use super::*;
     use crate::s3::{
+        error::Error,
         tools, {Credentials, Region, S3},
     };
     use secrecy::SecretString;
@@ -135,6 +148,50 @@ mod tests {
                 ("versions", "")
             ]))
         );
+    }
+
+    async fn assert_metadata_rejected(metadata: &str) {
+        let mut server = mockito::Server::new_async().await;
+        let s3 = S3::new(
+            &Credentials::new("test", &SecretString::new("test".into())),
+            &Region::custom("test", server.url()),
+            Some("bucket".into()),
+            false,
+        )
+        .without_proxy();
+        let response = server
+            .mock("GET", "/bucket?prefix=key&versions=")
+            .with_body(format!(
+                "<ListVersionsResult><IsTruncated>false</IsTruncated>\
+                 {metadata}</ListVersionsResult>"
+            ))
+            .expect(2)
+            .create_async()
+            .await;
+        let action = ListObjectVersions::new("key");
+        let Err(Error::Xml(legacy)) = action.request(&s3).await else {
+            panic!("legacy reader did not reject {metadata} as malformed XML");
+        };
+        let Err(Error::Xml(ordered)) = action.request_ordered(&s3).await else {
+            panic!("ordered reader did not reject {metadata} as malformed XML");
+        };
+        assert_eq!(legacy.to_string(), ordered.to_string(), "{metadata}");
+        response.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn rejects_non_numeric_max_keys_in_both_readers() {
+        assert_metadata_rejected("<MaxKeys>oops</MaxKeys>").await;
+    }
+
+    #[tokio::test]
+    async fn rejects_duplicate_name_in_both_readers() {
+        assert_metadata_rejected("<Name>bucket</Name><Name>bucket</Name>").await;
+    }
+
+    #[tokio::test]
+    async fn rejects_nested_name_in_both_readers() {
+        assert_metadata_rejected("<Name><b>bucket</b></Name>").await;
     }
 
     #[test]

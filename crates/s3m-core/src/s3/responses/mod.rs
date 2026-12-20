@@ -750,31 +750,46 @@ pub struct Grantee {
     pub uri: Option<String>,
 }
 
-/// `ListVersionsResult`
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "PascalCase")]
-pub struct ListVersionsResult {
-    #[serde(default)]
-    pub name: String,
-    pub prefix: Option<String>,
-    #[serde(default)]
-    pub key_marker: String,
-    pub version_id_marker: Option<String>,
-    /// Where the next page starts, when `is_truncated`.
-    #[serde(default)]
-    pub next_key_marker: Option<String>,
-    /// With `next_key_marker`, the version the next page starts after.
-    #[serde(default)]
-    pub next_version_id_marker: Option<String>,
-    #[serde(default)]
-    pub max_keys: i32,
-    pub is_truncated: bool,
-    #[serde(rename = "Version", default)]
-    pub versions: Vec<Version>,
-    // Include these if you expect delete markers in other responses
-    #[serde(rename = "DeleteMarker", default)]
-    pub delete_markers: Vec<DeleteMarker>,
+// Both readers use Serde's named fields for page metadata, including defaults
+// and duplicate detection. Only the representation of entries differs.
+macro_rules! version_listing {
+    ($(#[$doc:meta])* $name:ident { $($entries:tt)* }) => {
+        $(#[$doc])*
+        #[derive(Debug, Deserialize)]
+        #[serde(rename_all = "PascalCase")]
+        pub struct $name {
+            #[serde(default)]
+            pub name: String,
+            pub prefix: Option<String>,
+            #[serde(default)]
+            pub key_marker: String,
+            pub version_id_marker: Option<String>,
+            /// Where the next page starts, when `is_truncated`.
+            #[serde(default)]
+            pub next_key_marker: Option<String>,
+            /// With `next_key_marker`, the version the next page starts after.
+            #[serde(default)]
+            pub next_version_id_marker: Option<String>,
+            #[serde(default)]
+            pub max_keys: i32,
+            pub is_truncated: bool,
+            $($entries)*
+        }
+    };
 }
+
+version_listing! {
+    /// `ListVersionsResult`
+    ListVersionsResult {
+        #[serde(rename = "Version", default)]
+        pub versions: Vec<Version>,
+        #[serde(rename = "DeleteMarker", default)]
+        pub delete_markers: Vec<DeleteMarker>,
+    }
+}
+
+mod ordered_versions;
+pub use ordered_versions::{OrderedListVersionsResult, VersionEntry};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "PascalCase")]

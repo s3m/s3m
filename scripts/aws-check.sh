@@ -11,12 +11,10 @@
 # that expires current versions). Then the interrupted and changing uploads of
 # scripts/provider-scenarios.sh.
 #
-# Cleanup releases legal holds, deletes versions and recorded delete markers, and
-# aborts unfinished multipart uploads. Startup also cleans run prefixes older than
-# one hour. The CLI does not list delete markers: if a marker creation response was
-# lost, its ID is unknown. An optional expired-delete-marker lifecycle rule removes
-# eligible orphan markers. Use a dedicated bucket and a key that denies COMPLIANCE
-# mode and long retention. Needs GNU date, jq and xargs.
+# Cleanup releases legal holds, deletes listed versions and both listed and
+# recorded markers, and aborts unfinished multipart uploads. Startup also cleans
+# run prefixes older than one hour. Use a dedicated bucket and a key that denies
+# COMPLIANCE mode and long retention. Needs GNU date, jq and xargs.
 #
 # The version paging check uploads ~1,000 objects of one byte (about $0.005 per run).
 set -euo pipefail
@@ -50,18 +48,23 @@ markers="$work/markers"
 : >"$markers"
 
 version_listing() {
-  s3m get --versions --json "$target/$1" | json_array versions |
-    jq -ce --arg p "$1" "$safe_string"'
-      if all(.[]; (.key | safe_string and startswith($p)) and (.version_id | safe_string))
-      then . else error("invalid version row") end'
+  s3m get --versions --json "$target/$1" |
+    jq -ces --arg p "$1" "$safe_string"'
+      def valid_rows:
+        type == "array" and
+        all(.[]; (.key | safe_string and startswith($p)) and (.version_id | safe_string));
+      if length == 1 and (.[0] | (.versions | valid_rows) and (.delete_markers | valid_rows))
+      then .[0] else error("invalid version listing") end'
 }
 
 object_rows() {
-  version_listing "$1" | jq -r '.[] | [.key, .version_id] | join("\t")'
+  version_listing "$1" | jq -r '
+    ((.versions[] | [.key, .version_id, "version"]),
+     (.delete_markers[] | [.key, .version_id, "marker"])) | join("\t")'
 }
 
 # One tab-separated row per worker. Check the exact scope before sending either
-# request, including when the rows came from the local delete marker record.
+# request.
 delete_rows() (
   export -f retry
   # shellcheck disable=SC2016 # expanded by the worker Bash
@@ -69,19 +72,33 @@ delete_rows() (
     bin=$1 config=$2 target=$3 scope=$4
     tab=$5 cr=$6
     key=${7%%"$tab"*}
-    id=${7#*"$tab"}
-    if [[ $7 != *"$tab"* || $key != "$scope/"* ||
-          $key == *"$cr"* || -z $id || $id == *["$tab$cr"]* ]]; then
+    rest=${7#*"$tab"}
+    id=${rest%%"$tab"*}
+    kind=${rest#*"$tab"}
+    if [[ $7 != *"$tab"*"$tab"* || $key != "$scope/"* ||
+          $key == *"$cr"* || -z $id || $id == *"$cr"* ||
+          ( $kind != version && $kind != marker ) ]]; then
       echo "cleanup: invalid version row under $target/$scope/" >&2
       exit 1
     fi
     # All keys uploaded with a legal hold start with hold- at the run root.
-    if [[ ${key#"$scope/"} == hold-* ]] &&
+    if [[ $kind == version && ${key#"$scope/"} == hold-* ]] &&
        ! retry "$bin" --config "$config" object-lock set "$target/$key" --legal-hold off --version-id="$id" >/dev/null 2>&1; then
       echo "cleanup: could not release the legal hold on $target/$key version $id" >&2
       exit 1
     fi
-    if ! retry "$bin" --config "$config" rm "$target/$key" --version-id="$id" --bypass-governance >/dev/null 2>&1; then
+    delete_version() {
+      local error first
+      error=$("$bin" --config "$config" rm "$target/$key" --version-id="$id" --bypass-governance 2>&1 >/dev/null) &&
+        return 0
+      IFS= read -r first <<<"$error"
+      # A named-version HEAD can confirm absence independently of the listing,
+      # including when the inventory pass already removed this marker. Only the
+      # first line is compared: a backtrace may follow it.
+      [[ $kind == marker ]] &&
+        [[ $first == "Error: $key: version $id not found by a lookup; nothing deleted" ]]
+    }
+    if ! retry delete_version; then
       echo "cleanup: could not delete $target/$key version $id" >&2
       exit 1
     fi
@@ -120,10 +137,11 @@ cleanup() {
   trap - EXIT
   stop_upload
   abort_recorded_uploads || failed=1
+  # The inventory can find markers whose creation response was lost.
   clean_scope "$prefix" || failed=1
-  if [[ -s $markers ]]; then
-    delete_rows "$prefix" <"$markers" || failed=1
-  fi
+  # Independently reconcile every acknowledged marker, even if listing failed
+  # or silently omitted it.
+  delete_rows "$prefix" <"$markers" || failed=1
   rm -rf "$work" || failed=1
   if ((status == 0)); then
     ((failed == 0)) || exit 1
@@ -154,7 +172,8 @@ check_lock() {
 
 release_hold() {
   local key="$prefix/$1" rows version_key id found=1
-  rows=$(retry object_rows "$key") || return 1
+  rows=$(retry version_listing "$key" | jq -r '.versions[] | [.key, .version_id] | join("\t")') ||
+    return 1
   while IFS=$'\t' read -r version_key id; do
     [[ $version_key == "$key" ]] || continue
     retry s3m object-lock set "$target/$key" --legal-hold off --version-id="$id" >/dev/null || return 1
@@ -163,14 +182,13 @@ release_hold() {
   return "$found"
 }
 
-# mark_deleted <name>: deletes the current version (adds a delete marker) and records
-# the marker for cleanup.
+# mark_deleted <name>: adds a delete marker and records its acknowledged version ID.
 mark_deleted() {
   local output marker
   output=$(s3m rm "$target/$prefix/$1") || fail "$1: rm failed; marker ID is unknown"
   marker=$(sed -n 's/.*delete marker created (version \([^)]*\)).*/\1/p' <<<"$output")
   [[ -n $marker && $marker != *[$'\t\n\r']* ]] || fail "$1: rm did not report exactly one marker ID"
-  printf '%s\t%s\n' "$prefix/$1" "$marker" >>"$markers"
+  printf '%s\t%s\tmarker\n' "$prefix/$1" "$marker" >>"$markers"
 }
 
 head -c 1048576 /dev/urandom >"$work/small.bin"
@@ -245,9 +263,16 @@ mark_deleted v/b
 mark_deleted v/c
 listing=$(version_listing "$prefix/v/") || fail "get --versions $prefix/v/ failed"
 jq -e --arg p "$prefix/v/" '
-  map({key,is_latest}) | sort_by(.key) ==
+  .versions | map({key,is_latest}) | sort_by(.key) ==
     [{key:($p+"a"),is_latest:true},{key:($p+"b"),is_latest:false},{key:($p+"c"),is_latest:false}]
 ' <<<"$listing" >/dev/null || fail "get --versions $prefix/v/: expected one version of each key, with only a current"
+jq -e --rawfile markers "$markers" '
+  ($markers | split("\n")[:-1] | map(split("\t") |
+    {key:.[0],version_id:.[1],is_latest:true}) | sort_by(.key)) as $expected |
+  ($expected | length) == 2 and
+  (.delete_markers | map({key,version_id,is_latest}) | sort_by(.key)) == $expected
+' <<<"$listing" >/dev/null ||
+  fail "get --versions $prefix/v/: expected the acknowledged latest markers on v/b and v/c"
 echo "ok  get --versions with interleaved delete markers"
 
 # More versions than one page of ListObjectVersions (1,000) (#90).
@@ -264,7 +289,7 @@ echo "ok  get --versions with interleaved delete markers"
   ' bash "$bin" "$config" "$work/tiny.bin" "$target/$prefix/page"
 ) || fail "uploading the objects for the paging check failed"
 listing=$(version_listing "$prefix/page/") || fail "get --versions $prefix/page/ failed"
-actual=$(jq -r '.[].key' <<<"$listing" | LC_ALL=C sort)
+actual=$(jq -r '.versions[].key' <<<"$listing" | LC_ALL=C sort)
 expected=$(seq -w 0 1000 | sed "s|^|$prefix/page/|")
 [[ $actual == "$expected" ]] || fail "get --versions $prefix/page/: expected exactly the 1,001 paging keys"
 echo "ok  get --versions over two pages (1001 versions)"
