@@ -64,7 +64,7 @@ impl RustFSContainer {
     ///
     /// A `RustFSContainer` instance with connection details
     pub async fn start() -> Self {
-        let image = GenericImage::new("ghcr.io/rustfs/rustfs", "1.0.0")
+        let image = GenericImage::new("ghcr.io/rustfs/rustfs", "1.1.0")
             .with_wait_for(WaitFor::seconds(1))
             .with_env_var("RUSTFS_ACCESS_KEY", RUSTFS_ROOT_USER)
             .with_env_var("RUSTFS_SECRET_KEY", RUSTFS_ROOT_PASSWORD);

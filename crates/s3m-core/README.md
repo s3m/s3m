@@ -211,6 +211,10 @@ AWS field will fail the read until s3m recognizes it.
 
 ## Compatibility notes
 
+`Error::Xml` and `Error::XmlSerialize` hold the error types of quick-xml 0.43
+since 0.29.2 (0.42 before). Code that names those types needs the same version;
+code that only matches the variants or prints the error is unaffected.
+
 `Error::is_redirect()` is an additive helper for detecting a 3xx S3 response.
 
 `s3::tools::sha256_digest` and `s3::tools::sha256_hmac` return `[u8; 32]`

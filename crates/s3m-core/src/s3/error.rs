@@ -69,6 +69,31 @@ impl fmt::Display for ApiError {
     }
 }
 
+/// What is wrong with an XML document. The reader's own message names only the
+/// kind of problem and leaves the rest to its source.
+pub(crate) fn invalid_xml(error: &quick_xml::Error) -> String {
+    use quick_xml::Error as Xml;
+    match error {
+        Xml::Io(e) => format!("I/O error: {e}"),
+        Xml::Syntax(e) => format!("syntax error: {e}"),
+        Xml::IllFormed(e) => format!("ill-formed document: {e}"),
+        Xml::InvalidAttr(e) => format!("error while parsing attribute: {e}"),
+        Xml::Encoding(e) => e.to_string(),
+        Xml::Escape(quick_xml::escape::EscapeError::InvalidCharRef(e)) => {
+            format!("invalid character reference: {e}")
+        }
+        Xml::Escape(e) => e.to_string(),
+        Xml::Namespace(e) => e.to_string(),
+    }
+}
+
+fn xml_detail(error: &quick_xml::DeError) -> String {
+    match error {
+        quick_xml::DeError::InvalidXml(e) => invalid_xml(e),
+        e => e.to_string(),
+    }
+}
+
 /// Errors returned by the public API of the `s3` module.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -104,7 +129,7 @@ pub enum Error {
     Io(#[from] std::io::Error),
 
     /// XML deserialization failure while parsing an S3 response.
-    #[error("XML parse error: {0}")]
+    #[error("XML parse error: {}", xml_detail(.0))]
     Xml(#[from] quick_xml::DeError),
 
     /// XML serialization failure while building an S3 request body.
@@ -257,6 +282,25 @@ pub type Result<T> = std::result::Result<T, Error>;
 )]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_malformed_answer_is_told_with_its_detail() {
+        use crate::s3::responses::{ErrorResponse, from_xml_root};
+
+        for (body, expected) in [
+            (
+                "<Error><Code>x</Wrong></Error>",
+                "XML parse error: ill-formed document: expected `</Code>`, but `</Wrong>` was found",
+            ),
+            (
+                "<Error><Code>a&#0;b</Code></Error>",
+                "XML parse error: invalid character reference: 0x0 character is not permitted in XML",
+            ),
+        ] {
+            let error = from_xml_root::<ErrorResponse>(body, "Error").unwrap_err();
+            assert_eq!(Error::from(error).to_string(), expected);
+        }
+    }
 
     /// An answer that may change when the request is sent again, by status or by a code
     /// S3 documents as temporary; a refusal, or an action not implemented, does not.

@@ -9,8 +9,10 @@
 
 mod common;
 
-use common::{RustFSContext, owned_bucket::OwnedBucket, run_s3m_with_rustfs};
-use std::fs;
+use common::{
+    RustFSContext, create_config_file, owned_bucket::OwnedBucket, run_s3m_with_rustfs, s3m_command,
+};
+use std::{fs, io::Write as _};
 use tempfile::TempDir;
 
 const ACLS: [&str; 7] = [
@@ -94,6 +96,36 @@ async fn test_e2e_create_bucket_and_recreate_keeps_objects() {
         String::from_utf8_lossy(&download.stderr)
     );
     assert_eq!(fs::read(restored).unwrap(), b"survives a repeated cb");
+}
+
+/// #137: a host whose region is `us-east-1`. `RustFS` 1.1.0 refuses it as a location
+/// constraint. It also refuses a region other than its own, so what other regions
+/// send is checked in the unit tests of `CreateBucket`.
+#[tokio::test]
+async fn test_e2e_create_bucket_in_us_east_1() {
+    let rustfs = RustFSContext::get_or_start().await;
+
+    for lock in [false, true] {
+        let bucket = OwnedBucket::new(&rustfs, "region");
+        let target = format!("s3/{}", bucket.name);
+        let mut config =
+            create_config_file(rustfs.endpoint(), rustfs.access_key(), rustfs.secret_key());
+        writeln!(config, "    region: us-east-1").unwrap();
+        config.flush().unwrap();
+
+        let mut args = vec!["cb", target.as_str()];
+        if lock {
+            args.push("--object-lock");
+        }
+        let output = s3m_command()
+            .arg("--config")
+            .arg(config.path())
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_created(&output, &args);
+        assert!(listed_buckets(&rustfs).contains(&bucket.name), "{args:?}");
+    }
 }
 
 #[tokio::test]

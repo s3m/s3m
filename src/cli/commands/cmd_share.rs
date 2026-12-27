@@ -50,7 +50,7 @@ mod tests {
         // get matches
         let m = m.unwrap();
         assert_eq!(
-            m.get_one::<usize>("expire").map_or_else(|| 0, |v| *v),
+            m.get_one::<usize>("expire").copied().unwrap_or(0),
             604_800_usize
         );
         Ok(())

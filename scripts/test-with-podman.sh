@@ -10,7 +10,7 @@ if [[ -z "${RUSTFS_ENDPOINT+x}" ]]; then
     -p 127.0.0.1::9000 \
     --tmpfs /data:rw,mode=1777 --tmpfs /logs:rw,mode=1777 \
     -e RUSTFS_ACCESS_KEY=rustfsadmin -e RUSTFS_SECRET_KEY=rustfsadmin \
-    ghcr.io/rustfs/rustfs:1.0.0)
+    ghcr.io/rustfs/rustfs:1.1.0)
   cleanup() {
     status=$?
     trap - EXIT

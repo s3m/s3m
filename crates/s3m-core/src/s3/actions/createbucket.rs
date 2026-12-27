@@ -26,23 +26,24 @@ impl<'a> CreateBucket<'a> {
     ///
     /// Will return `Err` if can not make the request
     pub async fn request(self, s3: &S3) -> Result<BTreeMap<&str, String>> {
-        let xml = format!(
-            r#"<?xml version="1.0" encoding="UTF-8"?>
+        let region = s3.region.name();
+        let body = if region == "us-east-1" {
+            Bytes::new()
+        } else {
+            Bytes::from(format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
 <CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
-    <LocationConstraint>{}</LocationConstraint>
-</CreateBucketConfiguration>"#,
-            s3.region.name()
-        );
+    <LocationConstraint>{region}</LocationConstraint>
+</CreateBucketConfiguration>"#
+            ))
+        };
 
-        let (url, headers) = &self.sign(s3, tools::sha256_digest(&xml).as_ref(), None, None)?;
-        let response = request::send_payload(
-            s3.into(),
-            url.clone(),
-            self.http_method()?,
-            headers,
-            Bytes::from(xml),
-        )
-        .await?;
+        // An empty body gets no Content-Length of its own, and a server can refuse
+        // a PUT without one.
+        let length = body.is_empty().then_some(0);
+        let (url, headers) = self.sign(s3, tools::sha256_digest(&body).as_ref(), None, length)?;
+        let response =
+            request::send_payload(s3.into(), url, self.http_method()?, &headers, body).await?;
 
         if response.status().is_success() {
             let mut h: BTreeMap<&str, String> = BTreeMap::new();
@@ -96,6 +97,81 @@ impl Action for CreateBucket<'_> {
 )]
 mod tests {
     use super::*;
+    use crate::s3::{Credentials, Region};
+    use mockito::{Matcher, Server};
+    use secrecy::SecretString;
+
+    const EMPTY_SHA256: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+    async fn assert_create_bucket_request(region: &str, body: &str, hash: &str, object_lock: bool) {
+        let mut server = Server::new_async().await;
+        let lock_header = if object_lock {
+            Matcher::Exact("true".into())
+        } else {
+            Matcher::Missing
+        };
+        let request = server
+            .mock("PUT", "/new-bucket")
+            .match_body(body)
+            .match_header("content-length", body.len().to_string().as_str())
+            .match_header("x-amz-content-sha256", hash)
+            .match_header(
+                "authorization",
+                Matcher::Regex(format!(r"/{region}/s3/aws4_request, SignedHeaders=")),
+            )
+            .match_header("x-amz-bucket-object-lock-enabled", lock_header)
+            .expect(1)
+            .create_async()
+            .await;
+        let s3 = S3::new(
+            &Credentials::new(
+                "create-bucket-test",
+                &SecretString::new("test-secret".into()),
+            ),
+            &Region::custom(region, server.url()),
+            Some("new-bucket".into()),
+            false,
+        )
+        .without_proxy();
+
+        let result = CreateBucket::new("private", object_lock).request(&s3).await;
+
+        request.assert_async().await;
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_us_east_1_sends_signed_empty_payload() {
+        assert_create_bucket_request("us-east-1", "", EMPTY_SHA256, false).await;
+    }
+
+    #[tokio::test]
+    async fn test_other_regions_send_signed_location_constraint() {
+        for (region, hash) in [
+            (
+                "eu-central-1",
+                "150921d8e4ed10e3cdb0b86d5df7692f99ad8c8a056f8e6b442532ce9ea92635",
+            ),
+            (
+                "auto",
+                "a8f876ae1b51b53905266adaaf4d57a165fa0654c3b1ed4358828d262b9f17f3",
+            ),
+        ] {
+            let body = format!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+                 <CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\n\
+                 {indent}<LocationConstraint>{region}</LocationConstraint>\n\
+                 </CreateBucketConfiguration>",
+                indent = "    "
+            );
+            assert_create_bucket_request(region, &body, hash, false).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn test_us_east_1_object_lock_sends_enable_header() {
+        assert_create_bucket_request("us-east-1", "", EMPTY_SHA256, true).await;
+    }
 
     #[test]
     fn test_method() {

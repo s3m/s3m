@@ -27,6 +27,11 @@ fn read<T: serde::de::DeserializeOwned + std::fmt::Debug>(
     };
     match read {
         Ok(read) => format!("Ok({read:?})"),
+        // quick-xml 0.43 gave these two a variant of their own; the message is
+        // the one recorded.
+        Err(
+            error @ (quick_xml::DeError::MissingField(_) | quick_xml::DeError::DuplicateField(_)),
+        ) => format!("Err({:?})", quick_xml::DeError::Custom(error.to_string())),
         Err(error) => format!("Err({error:?})"),
     }
 }

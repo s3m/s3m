@@ -377,7 +377,7 @@ fn read_xml_event<'a>(
 ) -> Result<Event<'a>, quick_xml::DeError> {
     let event = reader
         .read_event()
-        .map_err(|e| quick_xml::DeError::Custom(e.to_string()))?;
+        .map_err(|e| quick_xml::DeError::Custom(crate::s3::error::invalid_xml(&e)))?;
     if let Event::DocType(declaration) = &event
         && has_internal_subset(declaration.as_ref())
     {

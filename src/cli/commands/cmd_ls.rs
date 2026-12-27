@@ -104,7 +104,8 @@ mod tests {
 
         assert!(
             m.get_one::<bool>("ListMultipartUploads")
-                .map_or_else(|| false, |v| *v)
+                .copied()
+                .unwrap_or(false)
         );
 
         Ok(())
@@ -148,7 +149,7 @@ mod tests {
 
         // get matches
         let m = m.unwrap();
-        assert_eq!(m.get_one::<usize>("max-kub").map_or_else(|| 0, |v| *v), 10);
+        assert_eq!(m.get_one::<usize>("max-kub").copied().unwrap_or(0), 10);
         Ok(())
     }
 

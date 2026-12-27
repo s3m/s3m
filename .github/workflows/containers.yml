@@ -51,7 +51,7 @@ jobs:
             ${{ runner.os }}-cargo-build-target-
 
       - name: Pull RustFS Docker image
-        run: docker pull ghcr.io/rustfs/rustfs:1.0.0
+        run: docker pull ghcr.io/rustfs/rustfs:1.1.0
 
       - name: Verify Docker is running
         run: docker info
@@ -68,7 +68,7 @@ jobs:
             --tmpfs /logs:rw,mode=1777 \
             -e RUSTFS_ACCESS_KEY=rustfsadmin \
             -e RUSTFS_SECRET_KEY=rustfsadmin \
-            ghcr.io/rustfs/rustfs:1.0.0
+            ghcr.io/rustfs/rustfs:1.1.0
 
       - name: Wait for RustFS readiness
         run: |

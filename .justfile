@@ -35,7 +35,7 @@ container:
     -p 9001:9001 \
     -e RUSTFS_ACCESS_KEY=rustfsadmin \
     -e RUSTFS_SECRET_KEY=rustfsadmin \
-    ghcr.io/rustfs/rustfs:1.0.0
+    ghcr.io/rustfs/rustfs:1.1.0
 
   echo "Waiting for RustFS to be ready..."
   timeout 30 bash -c 'until curl -sf http://localhost:9000/health/ready &>/dev/null; do sleep 1; done' || {

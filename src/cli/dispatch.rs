@@ -363,7 +363,7 @@ fn dispatch_delete(hbk: &S3Location, matches: &clap::ArgMatches) -> Result<Actio
 fn dispatch_share(hbk: &S3Location, matches: &clap::ArgMatches) -> Result<Action> {
     let key = required_key(hbk)?;
     let sub_m = subcommand_matches(matches, "share")?;
-    let expire = sub_m.get_one::<usize>("expire").map_or_else(|| 0, |s| *s);
+    let expire = sub_m.get_one::<usize>("expire").copied().unwrap_or(0);
 
     Ok(Action::ShareObject { key, expire })
 }
