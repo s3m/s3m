@@ -1,4 +1,4 @@
-## 0.29.2 Unreleased
+## 0.29.2 🔖 (2026-12-27)
 * **Create buckets in `us-east-1` without a location constraint (issue #137)**. The `cb` command and `s3m-core` sent a `LocationConstraint` of `us-east-1`, which RustFS 1.1.0 rejects. CreateBucket now sends and signs an empty body for `us-east-1`, as in the [S3 CreateBucket request example](https://docs.aws.amazon.com/AmazonS3/latest/API/API_CreateBucket.html). Other regions, including custom region names such as `auto`, still send their location constraint. Object Lock is unchanged.
 * **Update the dependencies**: quick-xml 0.43, serde-saphyr 3.2 and the compatible versions of the others. Error messages about malformed XML answers keep their detail. **BREAKING** (library): `Error::Xml` and `Error::XmlSerialize` now hold the types of quick-xml 0.43. The tests run against RustFS 1.1.0, which refuses a location constraint of `us-east-1`.
 
