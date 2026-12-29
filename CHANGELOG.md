@@ -1,4 +1,4 @@
-## 0.29.3 Unreleased
+## 0.29.3 🔖 (2026-12-29)
 * **Avoid repeated suffixes on compressed and encrypted uploads (issue #138)**. New uploads with both options now store `shop.sql.zst` as `shop.sql.zst.enc` and keep `shop.sql.zst.enc` as given. Both names previously gained an extra `.zst.enc`. Suffix matching is case-sensitive, and `shop.sql.enc` still becomes `shop.sql.enc.zst.enc`. Two consequences: `shop.sql` and `shop.sql.zst` under one prefix now share the name `shop.sql.zst.enc`, so the last upload replaces the first, as with compression alone; and scripts or `monitor` rules that look for `.zst.zst.enc` do not match new uploads. Stored objects keep their names.
 * **Update the dependencies**: hyper-util 0.1.23 and the compatible versions of the others. In `NO_PROXY`, `*` now also covers IP addresses, and a dot at the end of a host name is ignored.
 
