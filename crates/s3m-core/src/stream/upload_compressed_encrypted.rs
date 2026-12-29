@@ -35,7 +35,6 @@ pub async fn stream_compressed_encrypted(request: FileStreamUpload<'_>) -> Resul
         .as_ref()
         .ok_or_else(|| anyhow!("Encryption key is required"))?;
 
-    // use .enc extension
     let key = get_key(object_key, globals.compress, globals.encrypt);
 
     // Add Content-Type application/zstd

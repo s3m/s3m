@@ -111,15 +111,20 @@ struct StreamProgressState {
 }
 
 // return the key with the .zst, .enc, or .zst.enc extension based on the flags
+#[allow(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "S3 object keys are case-sensitive"
+)]
 fn get_key(key: &str, compress: bool, encrypt: bool) -> String {
     let path = Path::new(key);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
 
     match (compress, encrypt) {
         (true, true) => {
-            // If extension is already "zst.enc" add ".zst.enc" only if not present
-            if ext == "zst.enc" {
+            if key.ends_with(".zst.enc") {
                 key.to_string()
+            } else if key.ends_with(".zst") {
+                format!("{key}.enc")
             } else {
                 format!("{key}.zst.enc")
             }
@@ -776,7 +781,7 @@ mod tests {
 
     #[test]
     fn test_get_key() {
-        let test_cases = vec![
+        let test_cases = [
             ("test", false, false, "test"),
             ("test", true, false, "test.zst"),
             ("test", false, true, "test.enc"),
@@ -789,9 +794,27 @@ mod tests {
             ("test.ZST", true, false, "test.ZST.zst"),
             ("test.ZST", false, true, "test.ZST.enc"),
             ("test.ZST", true, true, "test.ZST.zst.enc"),
+            ("shop.sql.zst.enc", true, true, "shop.sql.zst.enc"),
+            ("shop.sql.zst", true, true, "shop.sql.zst.enc"),
+            ("shop.sql.enc", true, true, "shop.sql.enc.zst.enc"),
+            ("shop.v1.sql", true, true, "shop.v1.sql.zst.enc"),
+            ("shop.v1.sql.zst", true, true, "shop.v1.sql.zst.enc"),
+            ("shop.v1.sql.zst.enc", true, true, "shop.v1.sql.zst.enc"),
+            (".zst", true, true, ".zst.enc"),
+            ("shop.sql.zst.ENC", true, true, "shop.sql.zst.ENC.zst.enc"),
+            ("v1.zst/shop", true, true, "v1.zst/shop.zst.enc"),
+            ("v1.zst/shop.zst", true, true, "v1.zst/shop.zst.enc"),
+            ("shop.sql.zst", true, false, "shop.sql.zst"),
+            ("shop.sql.enc", false, true, "shop.sql.enc"),
+            (".zst", true, false, ".zst.zst"),
+            (".enc", false, true, ".enc.enc"),
         ];
         for (key, compress, encrypt, expected) in test_cases {
-            assert_eq!(get_key(key, compress, encrypt), expected);
+            assert_eq!(
+                get_key(key, compress, encrypt),
+                expected,
+                "wrong stored key for {key:?} with compress={compress}, encrypt={encrypt}"
+            );
         }
     }
 

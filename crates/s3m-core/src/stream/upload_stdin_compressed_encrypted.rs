@@ -36,7 +36,6 @@ pub async fn stream_stdin_compressed_encrypted(
         .as_ref()
         .ok_or_else(|| anyhow!("Encryption key is required"))?;
 
-    // use .zst extension if compress option is set
     let key = get_key(object_key, globals.compress, globals.encrypt);
 
     let mut meta = meta.unwrap_or_default();
