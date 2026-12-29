@@ -80,7 +80,7 @@ impl Transport {
 
     /// Directly, whatever the environment says.
     pub(crate) fn direct() -> Self {
-        Self::with_proxy(Matcher::builder().build())
+        Self::with_proxy(Matcher::builder().build_lossy())
     }
 
     #[allow(clippy::expect_used)]

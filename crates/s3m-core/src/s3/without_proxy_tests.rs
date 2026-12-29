@@ -36,7 +36,7 @@ async fn a_client_without_proxy_connects_directly() -> Result<()> {
         );
         let all = Matcher::builder()
             .all(format!("http://{}", proxy.local_addr()?))
-            .build();
+            .build_lossy();
         s3.set_test_transport(Transport::build(tls()?, all));
         Ok(s3)
     };

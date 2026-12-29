@@ -121,7 +121,7 @@ mod tests {
     async fn timeout_allows_a_put_when_queue_sampling_recovers() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/key", listener.local_addr().unwrap());
-        let transport = Transport::build(tls().0, Matcher::builder().build());
+        let transport = Transport::build(tls().0, Matcher::builder().build_lossy());
         let (send, start) = oneshot::channel();
         let body = reqwest::Body::wrap_stream(futures::stream::once(async {
             start.await.unwrap();
@@ -169,7 +169,7 @@ mod tests {
     async fn fallback_wait(first_size: Option<usize>, last_size: usize) -> Duration {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/key", listener.local_addr().unwrap());
-        let transport = Transport::build(tls().0, Matcher::builder().build());
+        let transport = Transport::build(tls().0, Matcher::builder().build_lossy());
         let client = reqwest::Client::new();
         let (drained, last_body_received) = oneshot::channel();
         let server = tokio::spawn(async move {
@@ -259,7 +259,7 @@ mod tests {
         listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let listener = listener.listen(1).unwrap();
         let url = format!("http://{}/key", listener.local_addr().unwrap());
-        let transport = Transport::build(tls().0, Matcher::builder().build());
+        let transport = Transport::build(tls().0, Matcher::builder().build_lossy());
         let chunks_polled = Arc::new(AtomicUsize::new(0));
         let polled = Arc::clone(&chunks_polled);
         let body = reqwest::Body::wrap_stream(futures::stream::iter((0..CHUNKS).map(move |_| {
@@ -314,7 +314,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}/key", listener.local_addr().unwrap());
         let (config, acceptor) = tls();
-        let transport = Transport::build(config, Matcher::builder().build());
+        let transport = Transport::build(config, Matcher::builder().build_lossy());
         let server = async {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(acceptor.accept(socket).await.unwrap());
@@ -349,7 +349,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}/key", listener.local_addr().unwrap());
         let (config, acceptor) = tls();
-        let transport = Transport::build(config, Matcher::builder().build());
+        let transport = Transport::build(config, Matcher::builder().build_lossy());
         let server = tokio::spawn(async move {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = BufReader::new(acceptor.accept(socket).await.unwrap());
@@ -395,7 +395,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}/key", listener.local_addr().unwrap());
         let (config, acceptor) = tls();
-        let transport = Transport::build(config, Matcher::builder().build());
+        let transport = Transport::build(config, Matcher::builder().build_lossy());
         let payload = vec![42; 16 * 1024];
         let server_payload = payload.clone();
         let server = tokio::spawn(async move {
@@ -445,7 +445,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("https://{}/key", listener.local_addr().unwrap());
         let (config, acceptor) = tls();
-        let transport = Transport::build(config, Matcher::builder().build());
+        let transport = Transport::build(config, Matcher::builder().build_lossy());
         let (seen, ready) = oneshot::channel();
         let (completed, foreground_done) = oneshot::channel();
         let budget = Duration::from_secs(1);
@@ -495,7 +495,7 @@ mod tests {
     async fn recovers_an_unstarted_request_on_a_stale_pooled_connection() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/key", listener.local_addr().unwrap());
-        let transport = Transport::build(tls().0, Matcher::builder().build());
+        let transport = Transport::build(tls().0, Matcher::builder().build_lossy());
         let server = tokio::spawn(async move {
             let (first, _) = listener.accept().await.unwrap();
             let mut first = BufReader::new(first);
@@ -569,7 +569,7 @@ mod tests {
                 "http://test:password@{}",
                 proxy.local_addr().unwrap()
             ))
-            .build();
+            .build_lossy();
         let transport = Transport::build(tls().0, matcher);
         let server = async {
             let (socket, _) = proxy.accept().await.unwrap();
@@ -600,7 +600,7 @@ mod tests {
                 "http://test:password@{}",
                 proxy.local_addr().unwrap()
             ))
-            .build();
+            .build_lossy();
         let (config, acceptor) = tls();
         let transport = Transport::build(config, matcher);
         let server = async {

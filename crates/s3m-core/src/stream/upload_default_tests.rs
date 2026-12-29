@@ -528,7 +528,7 @@ async fn a_reset_during_the_tls_handshake_retries_the_put() -> Result<()> {
     let (acceptor, config) = test_tls()?;
     fixture.s3.set_test_transport(Transport::build(
         config,
-        hyper_util::client::proxy::matcher::Matcher::builder().build(),
+        hyper_util::client::proxy::matcher::Matcher::builder().build_lossy(),
     ));
     let server = tokio::spawn(async move {
         let (mut socket, _) = listener.accept().await?;
